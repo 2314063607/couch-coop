@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { assetKey, readAsset } from "./assetCache";
+import { createHash } from "node:crypto";
 
 describe("persistent resource keys", () => {
   const hash = "a".repeat(64);
@@ -16,6 +17,11 @@ describe("persistent resource keys", () => {
   it("excludes session state and unversioned assets", () => {
     expect(assetKey(new URL("http://host/session"))).toBeNull();
     expect(assetKey(new URL("http://host/res/art"))).toBeNull();
+  });
+  it("matches a bulk catalog entry to the original classic URL", () => {
+    const hash = createHash("sha256").update("res://images/图片.png|format=png").digest("hex");
+    expect(assetKey(new URL("http://host/res/images/%E5%9B%BE%E7%89%87.png?format=png&b=version")))
+      .toBe(assetKey(new URL(`http://host/custom/cache/res/${hash}?b=version`)));
   });
   it("continues when storage is unavailable", async () => {
     vi.stubGlobal("indexedDB", undefined);

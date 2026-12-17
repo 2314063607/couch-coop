@@ -37,13 +37,14 @@ internal static class RenderStreamRelay
     {
         var committed = false;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var viewerStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         // Read the viewer during the handshake so a closed page cancels a cold upstream immediately.
         Task? viewer = null;
         Task<byte[]>? responseTask = null;
         try
         {
             await WriteAsync(upstream, header, stop.Token).ConfigureAwait(false);
-            viewer = ObserveViewerAsync(browser, request.IsWebSocketUpgrade ? upstream : null, stop.Token);
+            viewer = ObserveViewerAsync(browser, request.IsWebSocketUpgrade ? upstream : null, viewerStop.Token);
             responseTask = ReadHeaderAsync(upstream, stop.Token, responseTimeout ?? ResponseTimeout);
             if (await Task.WhenAny(viewer, responseTask).ConfigureAwait(false) == viewer)
             {
@@ -54,15 +55,31 @@ internal static class RenderStreamRelay
             var (status, headers) = ParseResponse(response);
             if (stillCurrent?.Invoke() == false) throw new IOException("The render arm changed.");
             if (status == 101) ValidateUpgrade(request, headers);
+            var compress = status == 101 && !headers.ContainsKey("Sec-WebSocket-Extensions")
+                && WebSocketCompression.Offered(request.Header("Sec-WebSocket-Extensions"));
+            if (compress)
+            {
+                viewerStop.Cancel();
+                try { await viewer.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                viewer = null;
+                headers["Sec-WebSocket-Extensions"] = WebSocketCompression.Extension;
+            }
             var output = ResponseHeader(response, status, headers, request.Header("Origin"));
             await WriteAsync(browser, output, stop.Token).ConfigureAwait(false);
             committed = true;
             if (status == 101)
             {
+                if (compress)
+                {
+                    await WebSocketCompression.BridgeAsync(upstream, browser,
+                        headers.GetValueOrDefault("Sec-WebSocket-Protocol"), stop.Token).ConfigureAwait(false);
+                    return;
+                }
                 var downstream = PumpAsync(upstream, browser, stop.Token, idleDeadline: false);
-                await Task.WhenAny(viewer, downstream).ConfigureAwait(false);
+                await Task.WhenAny(viewer!, downstream).ConfigureAwait(false);
                 stop.Cancel();
-                try { await Task.WhenAll(viewer, downstream).ConfigureAwait(false); }
+                try { await Task.WhenAll(viewer!, downstream).ConfigureAwait(false); }
                 catch (Exception error) when (IsConnectionEnd(error)) { }
             }
             else if (status is not (204 or 304))

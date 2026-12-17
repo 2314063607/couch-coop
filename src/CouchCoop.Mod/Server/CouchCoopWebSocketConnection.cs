@@ -432,8 +432,9 @@ public sealed partial class CouchCoopWebSocketConnection
             return;
         }
 
-        await WriteHandshakeAsync(stream, key, cancellationToken).ConfigureAwait(false);
-        using var socket = WebSocket.CreateFromStream(stream, true, null, TimeSpan.FromSeconds(30));
+        var compressed = WebSocketCompression.Offered(request.Header("Sec-WebSocket-Extensions"));
+        await WriteHandshakeAsync(stream, key, cancellationToken, compressed).ConfigureAwait(false);
+        using var socket = WebSocketCompression.Create(stream, true, compressed);
         _socket = socket;
         using var session = _envelopeFactory.CreateSession();
         _session = session;
@@ -1008,20 +1009,20 @@ public sealed partial class CouchCoopWebSocketConnection
         catch { socket.Abort(); }
     }
 
-    private static Task WriteHandshakeAsync(Stream stream, string key, CancellationToken cancellationToken)
+    private static Task WriteHandshakeAsync(Stream stream, string key, CancellationToken cancellationToken, bool compressed = false)
     {
         var accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(
             key.Trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Upgrade"] = "websocket", ["Connection"] = "Upgrade", ["Sec-WebSocket-Accept"] = accept
+        };
+        if (compressed) headers["Sec-WebSocket-Extensions"] = WebSocketCompression.Extension;
         return HttpResponseWriter.WriteRawAsync(
             stream,
             101,
             "Switching Protocols",
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Upgrade"] = "websocket",
-                ["Connection"] = "Upgrade",
-                ["Sec-WebSocket-Accept"] = accept
-            },
+            headers,
             cancellationToken: cancellationToken);
     }
 }
