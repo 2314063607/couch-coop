@@ -56,6 +56,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
     private readonly Label _unavailable = new() { Name = "CouchCoopQrUnavailable" };
     private readonly CouchCoopConnectionPanel _connections = new();
     private readonly CouchCoopPhoneTextureButton _phoneTextures = new();
+    private readonly CouchCoopPrewarmPanel _prewarm = new();
     private readonly CouchCoopSeatModPanel _seatMods = new() { Source = SeatModSelectionService.Shared };
 
     private readonly CouchCoopDirectIpSetupDialog _directIpSetup = new();
@@ -183,6 +184,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _phoneTextures.FocusChainChanged = RefreshFocusChain;
         _seatMods.SelectionChanged = _phoneTextures.RefreshSelection;
         AddChild(_phoneTextures);
+        AddChild(_prewarm);
         _couchPlay.FocusChainChanged = RefreshPickerFocus;
         _couchPlay.Opening = () => { ClearTips(); _select.Close(); _methodSelect.Close(); };
         AddChild(_couchPlay);
@@ -325,6 +327,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         // read manifests off disk, and the card applies its own presses while the dialog is up.
         if (!Solo) _seatMods.Refresh();
         _phoneTextures.Bind(CouchCoopMod.HotServerHost?.HeadlessManager as HeadlessClientManager);
+        _prewarm.Bind(Solo ? null : CouchCoopMod.HotServerHost?.HeadlessManager as HeadlessClientManager);
         _couchPlay.Refresh(CouchPlayModeStore.Current);
         OpenModal();
     }
@@ -338,6 +341,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _copy.ResetFeedback();
         _couchPlay.Close();
         _phoneTextures.Unbind();
+        _prewarm.Bind(null);
         ClearTips();
     }
 

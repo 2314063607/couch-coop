@@ -225,6 +225,7 @@ public sealed partial class HeadlessClientManager
                 if (_processBySlot.ContainsKey(slot))
                 {
                     CouchCoopLog.Stderr($"headless reuse (netId-bound) slot={slot} pid={SlotPidLocked(slot)} netId={SlotToNetId(slot)} name={name} newSession={sessionId:N}");
+                    ForgetPrewarmedLocked(slot);
                     ReportSlotBound(onSlotBound, slot, name);
                     return new(SlotToPort(slot), NewProcess: false);
                 }
@@ -262,6 +263,12 @@ public sealed partial class HeadlessClientManager
             }
             else
             {
+                var preparedSlot = ClaimPrewarmedLocked(sessionId, name, maxSlot);
+                if (preparedSlot != 0)
+                {
+                    ReportSlotBound(onSlotBound, preparedSlot, name);
+                    return new(SlotToPort(preparedSlot), NewProcess: false);
+                }
                 // No existing claim for this name → serving it would LAUNCH a new headless. Forbidden mid-run
                 // (allowNewSlot:false): the host's run no longer accepts a newly joining peer. The reuse branch
                 // above (an existing claim) is unaffected, so a mid-run RECONNECT still works.

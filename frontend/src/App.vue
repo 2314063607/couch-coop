@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import MirrorApp from "@/mirror/MirrorApp.vue";
 import InstallButton from "@/pwa/InstallButton.vue";
+import TrafficOverlay from "@/custom/TrafficOverlay.vue";
 
 // Thin shell around the ONE client this app ships: MirrorApp, the live-tree mirror. It streams the
 // host's actual Godot nodes, so animations come for free; it is a shared spectator view, and it works
@@ -16,4 +17,5 @@ import InstallButton from "@/pwa/InstallButton.vue";
        actually offered us a `beforeinstallprompt` (which needs the secure origin), so it is invisible on
        the default plain-HTTP LAN URL and on iOS, where Add-to-Home-Screen is guided separately. -->
   <InstallButton />
+  <TrafficOverlay />
 </template>
