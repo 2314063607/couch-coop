@@ -1,6 +1,6 @@
 import { assetKey, readAsset, writeAsset } from "./assetCache";
 
-export type TrafficDelta = { http?: number; received?: number; sent?: number; saved?: number; hits?: number };
+export type TrafficDelta = { http?: number; received?: number; sent?: number; saved?: number; hits?: number; compressed?: number };
 export function installNetwork(report: (delta: TrafficDelta) => void): void {
   const originalFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async (input, init) => {
@@ -9,7 +9,7 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
     const key = request.method === "GET" && !request.headers.has("Range") ? assetKey(url) : null;
     if (key) {
       request.signal.throwIfAborted();
-      const cached = await readAsset(key);
+      const cached = await readAsset(key) ?? (url.pathname.startsWith("/res/") ? await readAsset(url.pathname + url.search) : undefined);
       request.signal.throwIfAborted();
       if (cached) {
         report({ saved: cached.bytes.byteLength, hits: 1 });
@@ -30,6 +30,7 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols);
       this.addEventListener("message", event => report({ received: size(event.data) }));
+      this.addEventListener("open", () => { if (this.extensions.includes("permessage-deflate")) report({ compressed: 1 }); });
     }
     override send(data: string | Blob | BufferSource): void {
       super.send(data);

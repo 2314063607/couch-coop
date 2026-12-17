@@ -2,7 +2,7 @@ import { reactive } from "vue";
 import { installNetwork, type TrafficDelta } from "./network";
 import { trafficChannel } from "./channel";
 
-const empty = () => ({ http: 0, received: 0, sent: 0, saved: 0, hits: 0 });
+const empty = () => ({ http: 0, received: 0, sent: 0, saved: 0, hits: 0, compressed: 0 });
 let previous = empty();
 try { previous = { ...previous, ...JSON.parse(sessionStorage.getItem("couchcoop-traffic") ?? "{}") }; } catch {}
 export const traffic = reactive(previous);
@@ -17,7 +17,7 @@ function record(delta: TrafficDelta): void {
     }, 1000);
   }
 }
-export function resetTraffic(): void { Object.assign(traffic, empty()); record({}); }
+export function resetTraffic(): void { const compressed = traffic.compressed; Object.assign(traffic, empty(), { compressed }); record({}); }
 export function installTraffic(): void {
   installNetwork(record);
   if (typeof BroadcastChannel !== "undefined") {

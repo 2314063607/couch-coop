@@ -31,6 +31,30 @@ if (args is [MultiplayerNameStoreTests.ReadChildVerb, ..])
     return;
 }
 
+if (args is ["custom-render-relay", ..])
+{
+    await BrowserServerRouteTests.RunRenderRelayRoutesAsync();
+    return;
+}
+
+if (args is ["custom-compression-browser", ..])
+{
+    await CustomCompressionTests.RunBrowserFixtureAsync();
+    return;
+}
+
+if (args is ["custom-compression", ..])
+{
+    await CustomCompressionTests.RunAsync();
+    return;
+}
+
+if (args is ["custom-asset-catalog", ..])
+{
+    await CustomAssetCatalogTests.RunAsync();
+    return;
+}
+
 if (args is ["custom-prewarm", ..])
 {
     await CustomPrewarmTests.RunAsync();
