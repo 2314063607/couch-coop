@@ -3,7 +3,7 @@ using CouchCoop.Mod.Session;
 
 namespace CouchCoop.Mod.HostUi;
 
-internal sealed partial class CouchCoopPrewarmPanel : VBoxContainer
+internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
 {
     private readonly Button _start = new() { Text = "预启动实例" };
     private readonly Button _stop = new() { Text = "停止待加入实例" };
@@ -13,13 +13,11 @@ internal sealed partial class CouchCoopPrewarmPanel : VBoxContainer
     public CouchCoopPrewarmPanel()
     {
         AnchorLeft = AnchorRight = AnchorTop = AnchorBottom = .5f;
-        OffsetLeft = CouchCoopSeatModLayout.Left - 960f;
-        OffsetRight = OffsetLeft + CouchCoopSeatModLayout.Width;
-        OffsetBottom = -CouchCoopSeatModLayout.Height / 2f - 72f;
-        OffsetTop = OffsetBottom - 80f;
-        var buttons = new HBoxContainer();
-        buttons.AddChild(_start); buttons.AddChild(_stop);
-        AddChild(buttons); AddChild(_status);
+        OffsetLeft = CouchCoopConnectionLayout.Left - 960f;
+        OffsetRight = OffsetLeft + CouchCoopConnectionLayout.Width;
+        OffsetBottom = -CouchCoopConnectionLayout.Height / 2f - 8f;
+        OffsetTop = OffsetBottom - 52f;
+        AddChild(_start); AddChild(_stop); AddChild(_status);
         CouchCoopGameUiTheme.ApplyFont(_start, CouchCoopGameUiTheme.KreonBoldGlyphSpaceOne, 21);
         CouchCoopGameUiTheme.ApplyFont(_stop, CouchCoopGameUiTheme.KreonBoldGlyphSpaceOne, 21);
         CouchCoopGameUiTheme.ApplyBodyFont(_status, 21);
