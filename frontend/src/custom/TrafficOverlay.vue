@@ -1,9 +1,25 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
 import { traffic, resetTraffic } from "./traffic";
 import { mirrorSettings } from "@/mirror/mirrorSettings";
 const expanded = ref(false);
 const mb = (bytes: number) => (bytes / 1048576).toFixed(2);
+const rate = ref(0);
+const total = () => traffic.http + traffic.received + traffic.sent;
+let samples: { time: number; bytes: number }[] = [];
+let timer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  samples = [{ time: performance.now(), bytes: total() }];
+  timer = setInterval(() => {
+    const now = { time: performance.now(), bytes: total() };
+    if (now.bytes < samples.at(-1)!.bytes) samples = [now];
+    samples.push(now);
+    while (samples.length > 2 && samples[1].time <= now.time - 3000) samples.shift();
+    const first = samples[0];
+    rate.value = now.time > first.time ? Math.max(0, now.bytes - first.bytes) * 1000 / (now.time - first.time) : 0;
+  }, 1000);
+});
+onUnmounted(() => clearInterval(timer));
 function saveData(): void {
   Object.assign(mirrorSettings, { refreshRate: 12, freezeSpines: true, freezeParticles: true,
     freezeDecor: true, streamStillsPreference: true, streamClientDecor: true,
@@ -12,7 +28,7 @@ function saveData(): void {
 </script>
 <template>
   <aside class="traffic-meter">
-    <button @click="expanded = !expanded">流量约 {{ mb(traffic.http + traffic.received + traffic.sent) }} MiB</button>
+    <button @click="expanded = !expanded">流量约 {{ mb(total()) }} MiB · {{ (rate / 1024).toFixed(1) }} KiB/s</button>
     <div v-if="expanded">
       <p>HTTP {{ mb(traffic.http) }} MiB · WS ↓ {{ mb(traffic.received) }} / ↑ {{ mb(traffic.sent) }} MiB</p>
       <p>本地缓存命中 {{ traffic.hits }} 次，读取 {{ mb(traffic.saved) }} MiB</p>
