@@ -22,7 +22,7 @@ onMounted(() => {
 onUnmounted(() => clearInterval(timer));
 function saveData(): void {
   Object.assign(mirrorSettings, { refreshRate: 12, freezeSpines: true, freezeParticles: true,
-    freezeDecor: true, streamStillsPreference: true, streamClientDecor: true,
+    freezeDecor: true, streamFreezeSpines: true, streamStillsPreference: true, streamClientDecor: true,
     streamShaderMode: "static", streamParticleMode: "static", streamStaticBg: true });
 }
 </script>
