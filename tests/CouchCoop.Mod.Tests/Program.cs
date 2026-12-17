@@ -31,6 +31,13 @@ if (args is [MultiplayerNameStoreTests.ReadChildVerb, ..])
     return;
 }
 
+if (args is ["custom-prewarm", ..])
+{
+    await CustomPrewarmTests.RunAsync();
+    Console.WriteLine("custom prewarm passed");
+    return;
+}
+
 if (args is ["connection-control-routes", ..])
 {
     await ConnectionControlRouteTests.RunAsync();

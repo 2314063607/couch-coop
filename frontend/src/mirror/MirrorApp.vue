@@ -1158,7 +1158,7 @@ watch(
 // Watching the value list fires exactly when one of the fields changes; the client no-ops if the socket isn't
 // open yet (values are held; the on-connect push in makeClient carries them once connected).
 watch(
-  () => [mirrorSettings.runtimeRenderer, mirrorSettings.streamStaticBg, mirrorSettings.streamStaticBgMode, mirrorSettings.streamParticleMode, stageBackground.value?.url,
+  () => [mirrorSettings.runtimeRenderer, mirrorSettings.streamStaticBg, mirrorSettings.streamStaticBgMode, mirrorSettings.streamParticleMode, mirrorSettings.streamStillsPreference, stageBackground.value?.url,
     streamStaticBgSourceFor.value,
     ...SERVER_SETTING_KEYS.map((key) => key === "staticBgEnabled"
     ? staticBgWireValue(mirrorSettings) : mirrorSettings[key])],

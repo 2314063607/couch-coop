@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { trafficChannel } from "@/custom/channel";
 // "Use new renderer (Beta)" — the stage that shows the game through Scenewire's render-stream client: the
 // game's own draw calls, replayed on one canvas. Couch chrome only; the protocol loop, the wasm and its teardown
 // all belong to `@scenewire/render-stream-client`.
@@ -520,6 +521,7 @@ function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: 
       staticParticles: mirrorSettings.streamParticleMode === "static",
       ...lowLatencyQaOptions(),
       carrier: mirrorSettings.renderStreamCarrier,
+      fetchInWorker: false,
       transport: globalThis.__couchCoopTunnel
         ? createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel) : undefined,
       onPresentation: (size, sessionId) => {
@@ -534,7 +536,7 @@ function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: 
       const workerOptions: WorkerOptions = {
         ...options,
         receiverThread: thread,
-        worker: () => new Worker(new URL("../stream-ext/streamWorker.ts", import.meta.url), { type: "module" }),
+        worker: () => new Worker(new URL("../stream-ext/streamWorker.ts", import.meta.url), { type: "module", name: trafficChannel }),
         setup,
         init: { settings: receiverSettings(), designWidth, interactive, clientFlipbooks, latProbe: !!streamProbe }
       };

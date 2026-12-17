@@ -51,6 +51,12 @@ public sealed partial class CouchCoopBrowserServer
             return;
         }
 
-        await HttpResponseWriter.WriteBytesAsync(stream, 200, "OK", file.Bytes, file.ContentType, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var headers = Custom.StaticCachePolicy.Headers(request.Path, file.Bytes);
+        if (request.Header("If-None-Match") == headers["ETag"])
+        {
+            await HttpResponseWriter.WriteBytesAsync(stream, 304, "Not Modified", [], file.ContentType, headers, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        await HttpResponseWriter.WriteBytesAsync(stream, 200, "OK", file.Bytes, file.ContentType, headers, cancellationToken).ConfigureAwait(false);
     }
 }

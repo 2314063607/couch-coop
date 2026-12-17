@@ -1,0 +1,84 @@
+namespace CouchCoop.Mod.Session;
+
+public sealed partial class HeadlessClientManager
+{
+    private readonly Dictionary<int, Guid> _prewarmed = [];
+    private readonly HashSet<Guid> _prewarmRequests = [];
+    public event Action? PrewarmChanged;
+    public int PrewarmedCount { get { lock (_lock) return _prewarmed.Count; } }
+
+    public async Task<bool> PrewarmNextSeatAsync(CancellationToken cancellationToken = default)
+    {
+        if (RunInProgress) return false;
+        var session = Guid.NewGuid();
+        lock (_lock) _prewarmRequests.Add(session);
+        PrewarmChanged?.Invoke();
+        try
+        {
+            var port = await EnsureHeadlessAsync(session, null, cancellationToken).ConfigureAwait(false);
+            if (port is null) return false;
+            lock (_lock)
+            {
+                var slot = (port.Value - HostPort) / PortStep;
+                if (!_sessionToSlot.TryGetValue(session, out var bound) || bound != slot) return false;
+                _prewarmed[slot] = session;
+                _detachedSlots.Add(slot);
+            }
+            return true;
+        }
+        catch
+        {
+            Release(session);
+            throw;
+        }
+        finally
+        {
+            lock (_lock) _prewarmRequests.Remove(session);
+            PrewarmChanged?.Invoke();
+        }
+    }
+
+    private int ClaimPrewarmedLocked(Guid session, string? name, int maxSlot)
+    {
+        if (_prewarmRequests.Contains(session)) return 0;
+        foreach (var (slot, placeholder) in _prewarmed.ToArray())
+        {
+            if (!_processBySlot.ContainsKey(slot)) { _prewarmed.Remove(slot); continue; }
+            if (slot > maxSlot) continue;
+            _prewarmed.Remove(slot);
+            _sessionToSlot.Remove(placeholder);
+            _browserAttempts.Remove(placeholder);
+            _sessionToSlot[session] = slot;
+            _detachedSlots.Remove(slot);
+            if (name is not null) _nameToSlot[name] = slot;
+            WriteMultiplayerNamesFileLocked(slot, name);
+            ThreadPool.QueueUserWorkItem(_ => PrewarmChanged?.Invoke());
+            return slot;
+        }
+        return 0;
+    }
+
+    private void ForgetPrewarmedLocked(int slot)
+    {
+        if (!_prewarmed.Remove(slot, out var placeholder)) return;
+        _sessionToSlot.Remove(placeholder);
+        _browserAttempts.Remove(placeholder);
+        ThreadPool.QueueUserWorkItem(_ => PrewarmChanged?.Invoke());
+    }
+
+    public void StopPrewarmedSeats()
+    {
+        var freed = new List<ulong>();
+        lock (_lock)
+        {
+            foreach (var (slot, session) in _prewarmed.ToArray())
+            {
+                if (_sessionToSlot.TryGetValue(session, out var ownedSlot) && ownedSlot == slot
+                    && ReapSeat(SlotToNetId(slot))) freed.Add(SlotToNetId(slot));
+                _prewarmed.Remove(slot);
+            }
+        }
+        foreach (var netId in freed) _evictStalePeer?.Invoke(netId);
+        PrewarmChanged?.Invoke();
+    }
+}

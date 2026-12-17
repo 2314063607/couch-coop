@@ -432,6 +432,7 @@ public sealed partial class HeadlessClientManager
             return false;
         }
         _processBySlot.Remove(slot);
+        _prewarmed.Remove(slot);
         _detachedSlots.Remove(slot);
         QueueOwnedSeatCountChangedLocked();
         ForgetConnectionLocked(slot);
