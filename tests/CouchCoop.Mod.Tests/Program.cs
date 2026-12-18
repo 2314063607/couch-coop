@@ -33,6 +33,7 @@ if (args is [MultiplayerNameStoreTests.ReadChildVerb, ..])
 
 if (args is ["custom-render-relay", ..])
 {
+    await CustomStreamRelayCacheTests.RunAsync();
     await BrowserServerRouteTests.RunRenderRelayRoutesAsync();
     return;
 }
@@ -1193,6 +1194,9 @@ await RunGroupAsync(RenderStreamWarmupTests.RunAsync);
 RunGroup(RenderStreamWarmupInventoryTests.Run);
 RunGroup(HotReloadInteropTests.Run);
 RunGroup(CouchCoopFeatureCompatibilityTests.Run);
+await RunGroupAsync(CustomPrewarmTests.RunAsync);
+await RunGroupAsync(CustomAssetCatalogTests.RunAsync);
+await RunGroupAsync(CustomStreamRelayCacheTests.RunAsync);
 RunGroup(CouchCoopModHelperTests.Run);
 RunGroup(SpirectlEmbeddedAssemblyBoundaryTests.Run);
 // The one-owner guard for the `[couchcoop]` log prefix. FIRST among the pure suites on purpose: it is

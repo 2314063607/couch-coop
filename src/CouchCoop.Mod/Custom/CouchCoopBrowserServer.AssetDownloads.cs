@@ -15,9 +15,27 @@ public sealed partial class CouchCoopBrowserServer
         }
         if (request.Path == "/custom/cache/catalog")
         {
-            var items = AssetDownloadCatalog.List(root, version);
+            var isStream = request.QueryValues.GetValueOrDefault("renderer") == "stream";
+            var items = isStream ? StreamDownloadCache.List(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot) : AssetDownloadCatalog.List(root, version);
             await HttpResponseWriter.WriteJsonAsync(stream, System.Net.HttpStatusCode.OK,
-                new { scope = "host-cached-resources", version, items, totalBytes = items.Sum(item => item.Bytes) }, token).ConfigureAwait(false);
+                new { scope = isStream ? "host-cached-stream-resources" : "host-cached-resources", version, items, totalBytes = items.Sum(item => item.Bytes) }, token).ConfigureAwait(false);
+            return;
+        }
+        if (request.Path.StartsWith("/custom/cache/stream/", StringComparison.Ordinal))
+        {
+            var streamHash = request.Path["/custom/cache/stream/".Length..];
+            var streamPath = StreamDownloadCache.Resolve(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot, streamHash);
+            try
+            {
+                if (streamPath is null) throw new IOException("Missing resource.");
+                var body = await StreamDownloadCache.ReadVerifiedAsync(streamPath, streamHash, token).ConfigureAwait(false);
+                await HttpResponseWriter.WriteBytesAsync(stream, 200, "OK", body, "application/octet-stream",
+                    new Dictionary<string, string> { ["Cache-Control"] = "public, max-age=31536000, immutable" }, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                await HttpResponseWriter.WriteBytesAsync(stream, 404, "Not Found", [], "text/plain", null, token).ConfigureAwait(false);
+            }
             return;
         }
         var hash = request.Path["/custom/cache/res/".Length..];

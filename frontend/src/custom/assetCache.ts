@@ -3,6 +3,8 @@ import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib
 export function assetKey(url: URL): string | null {
   const hash = /\/resources\/sha256\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   if (hash) return `sha256/${hash}${url.search}`;
+  const stream = /^\/custom\/cache\/stream\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
+  if (stream && !url.search) return `sha256/${stream}`;
   const prepared = /^\/custom\/cache\/res\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   const version = url.searchParams.get("b");
   if (prepared && version) return `legacy/${version}/res/${prepared}`;

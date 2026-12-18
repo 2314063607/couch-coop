@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { translate as t } from "@/i18n";
+import CacheDownloadPanel from "@/custom/CacheDownloadPanel.vue";
 
 import type { BrowserPlayerOption } from "@/protocol/browserEnvelope";
 import type { MirrorSeatNoticeCopy } from "@/mirror/loadingState";
@@ -246,6 +247,8 @@ function submitJoin(name: string = joinName.value, playerId?: string): void {
         </button>
       </div>
     </form>
+
+    <CacheDownloadPanel v-if="showPicker" />
 
     <!-- The message surface belongs to BOTH shapes: the state that most needs an explanation — the connection
          dropped, so there is no roster to show — is title-only by definition. -->

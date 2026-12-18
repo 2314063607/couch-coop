@@ -43,7 +43,8 @@ public sealed partial class CouchCoopBrowserServer(
     IHostBrowserAccess? hostBrowserAccess = null,
     IHotRendererSwapHost? rendererSwapHost = null,
     Func<HeadlessClientManager?>? headlessManagerFactory = null,
-    string? clientPackRoot = null) : IAsyncDisposable
+    string? clientPackRoot = null,
+    string? streamDownloadRoot = null) : IAsyncDisposable
 {
     /// <summary>Harness-only synthetic seat port injected into the control document; null in product hosting.</summary>
     public int? SyntheticSeatPort { get; set; }
@@ -635,7 +636,8 @@ public sealed partial class CouchCoopBrowserServer(
             return Task.CompletedTask;
         }
 
-        if (request.Path == "/custom/cache/catalog" || request.Path.StartsWith("/custom/cache/res/", StringComparison.Ordinal))
+        if (request.Path == "/custom/cache/catalog" || request.Path.StartsWith("/custom/cache/res/", StringComparison.Ordinal)
+            || request.Path.StartsWith("/custom/cache/stream/", StringComparison.Ordinal))
             return HandleAssetDownloadAsync(stream, request, cancellationToken);
 
         // CORS preflight. The SPA's own requests should never trigger one — they are GETs whose only header

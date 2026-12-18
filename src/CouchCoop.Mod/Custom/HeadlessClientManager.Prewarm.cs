@@ -4,18 +4,26 @@ public sealed partial class HeadlessClientManager
 {
     private readonly Dictionary<int, Guid> _prewarmed = [];
     private readonly HashSet<Guid> _prewarmRequests = [];
+    private readonly HashSet<string> _prewarmNames = new(StringComparer.OrdinalIgnoreCase);
     public event Action? PrewarmChanged;
     public int PrewarmedCount { get { lock (_lock) return _prewarmed.Count; } }
 
-    public async Task<bool> PrewarmNextSeatAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> PrewarmNextSeatAsync(CancellationToken cancellationToken = default, string? name = null)
     {
         if (RunInProgress) return false;
+        name = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        if (name is not null && (name.Length > 64 || name.Any(char.IsControl)))
+            throw new ArgumentException("实例名称最多 64 个字符，不能含控制字符", nameof(name));
         var session = Guid.NewGuid();
-        lock (_lock) _prewarmRequests.Add(session);
+        lock (_lock)
+        {
+            if (name is not null && (_nameToSlot.ContainsKey(name) || !_prewarmNames.Add(name))) return false;
+            _prewarmRequests.Add(session);
+        }
         PrewarmChanged?.Invoke();
         try
         {
-            var port = await EnsureHeadlessAsync(session, null, cancellationToken).ConfigureAwait(false);
+            var port = await EnsureHeadlessAsync(session, name, cancellationToken).ConfigureAwait(false);
             if (port is null) return false;
             lock (_lock)
             {
@@ -34,6 +42,7 @@ public sealed partial class HeadlessClientManager
         finally
         {
             lock (_lock) _prewarmRequests.Remove(session);
+            if (name is not null) { lock (_lock) _prewarmNames.Remove(name); }
             PrewarmChanged?.Invoke();
         }
     }
@@ -45,11 +54,14 @@ public sealed partial class HeadlessClientManager
         {
             if (!_processBySlot.ContainsKey(slot)) { _prewarmed.Remove(slot); continue; }
             if (slot > maxSlot) continue;
+            var preparedName = ClaimedNameForSlotLocked(slot);
+            if (preparedName is not null && !string.Equals(preparedName, name, StringComparison.OrdinalIgnoreCase)) continue;
             _prewarmed.Remove(slot);
             _sessionToSlot.Remove(placeholder);
             _browserAttempts.Remove(placeholder);
             _sessionToSlot[session] = slot;
             _detachedSlots.Remove(slot);
+            RemoveNameForSlotLocked(slot);
             if (name is not null) _nameToSlot[name] = slot;
             WriteMultiplayerNamesFileLocked(slot, name);
             ThreadPool.QueueUserWorkItem(_ => PrewarmChanged?.Invoke());

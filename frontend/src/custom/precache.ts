@@ -1,16 +1,18 @@
 import { assetKey, cacheLimit, cacheStats, readAsset, writeAsset } from "./assetCache";
+import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib/sha256";
 
 export type CatalogItem = { url: string; key: string; bytes: number };
 export type Catalog = { scope: string; items: CatalogItem[]; totalBytes: number };
-export async function loadCatalog(signal?: AbortSignal): Promise<Catalog> {
-  const response = await fetch("/custom/cache/catalog", { cache: "no-store", signal });
+export type CacheRenderer = "classic" | "stream";
+export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer = "classic"): Promise<Catalog> {
+  const response = await fetch(`/custom/cache/catalog${renderer === "stream" ? "?renderer=stream" : ""}`, { cache: "no-store", signal });
   if (!response.ok) throw new Error("主机尚未启用资源目录，请安装新版主机 Mod 后重启游戏");
   const value = await response.json() as Catalog;
-  if (value.scope !== "host-cached-resources" || !Array.isArray(value.items)) throw new Error("主机资源目录不可用");
+  if (value.scope !== (renderer === "stream" ? "host-cached-stream-resources" : "host-cached-resources") || !Array.isArray(value.items)) throw new Error("主机资源目录不可用");
   const seen = new Set<string>();
   const items = value.items.filter(item => {
     const url = new URL(item.url, location.href);
-    if (url.origin !== location.origin || !url.pathname.startsWith("/custom/cache/res/")
+    if (url.origin !== location.origin || !url.pathname.startsWith(renderer === "stream" ? "/custom/cache/stream/" : "/custom/cache/res/")
       || assetKey(url) !== item.key || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error("主机资源目录无效");
     if (seen.has(item.key)) return false;
     seen.add(item.key); return true;
@@ -39,6 +41,8 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
       if (!response.ok) throw new Error(`资源下载失败（${response.status}），可再次点击继续`);
       const body = await response.arrayBuffer();
       if (body.byteLength !== item.bytes) throw new Error("主机资源已变化，请刷新资源目录");
+      if (item.key.startsWith("sha256/") && sha256Hex(new Uint8Array(body)) !== item.key.slice(7))
+        throw new Error("新渲染器资源校验失败，请重新下载");
       await writeAsset(item.key, { bytes: body, type: response.headers.get("Content-Type") ?? "application/octet-stream", used: Date.now() }, true);
     }
     bytes += item.bytes; progress(++done, bytes);
