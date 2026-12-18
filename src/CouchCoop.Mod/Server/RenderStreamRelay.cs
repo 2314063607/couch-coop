@@ -3,10 +3,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using CouchCoop.Mod.Custom;
 
 namespace CouchCoop.Mod.Server;
 
-/// <summary>One bounded HTTP response, or a validated WebSocket upgrade, without decoding resource bytes.</summary>
+/// <summary>One bounded HTTP response, or a validated WebSocket upgrade, preserving the browser's wire bytes.</summary>
 internal static class RenderStreamRelay
 {
     internal static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
@@ -33,7 +34,7 @@ internal static class RenderStreamRelay
 
     internal static async Task ForwardAsync(Stream upstream, Stream browser, CouchCoopHttpRequest request,
         ReadOnlyMemory<byte> header, CancellationToken cancellationToken,
-        Func<bool>? stillCurrent = null, TimeSpan? responseTimeout = null)
+        Func<bool>? stillCurrent = null, TimeSpan? responseTimeout = null, string? downloadCacheRoot = null)
     {
         var committed = false;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -84,7 +85,20 @@ internal static class RenderStreamRelay
             }
             else if (status is not (204 or 304))
             {
-                await CopyBodyAsync(upstream, browser, headers, stop.Token).ConfigureAwait(false);
+                var hash = status == 200 && request.Method == "GET" && request.Query.Length == 0
+                    ? StreamDownloadCache.RequestHash(request.Path) : null;
+                var cacheRoot = hash is null ? null : downloadCacheRoot ?? StreamDownloadCache.DefaultRoot;
+                using var captured = cacheRoot is null || StreamDownloadCache.Resolve(cacheRoot, hash!) is not null ? null : new MemoryStream();
+                var overflow = false;
+                void Capture(ReadOnlyMemory<byte> bytes)
+                {
+                    if (captured is null || overflow) return;
+                    if (captured.Length + bytes.Length > StreamDownloadCache.MaxResourceBytes) { overflow = true; captured.SetLength(0); return; }
+                    captured.Write(bytes.Span);
+                }
+                await CopyBodyAsync(upstream, browser, headers, stop.Token, captured is null ? null : Capture).ConfigureAwait(false);
+                if (captured is not null && !overflow)
+                    await StreamDownloadCache.SaveAsync(cacheRoot, hash!, captured.ToArray(), headers.GetValueOrDefault("Content-Encoding"), stop.Token).ConfigureAwait(false);
             }
         }
         catch (Exception error) when (IsConnectionEnd(error) || error is TimeoutException)
@@ -236,7 +250,8 @@ internal static class RenderStreamRelay
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Render response timed out."); }
     }
 
-    private static async Task CopyBodyAsync(Stream upstream, Stream browser, Dictionary<string, string> headers, CancellationToken token)
+    private static async Task CopyBodyAsync(Stream upstream, Stream browser, Dictionary<string, string> headers, CancellationToken token,
+        Action<ReadOnlyMemory<byte>>? capture = null)
     {
         if (headers.ContainsKey("Transfer-Encoding"))
         {
@@ -259,14 +274,14 @@ internal static class RenderStreamRelay
                     await WriteAsync(browser, "\r\n"u8.ToArray(), token).ConfigureAwait(false);
                     return;
                 }
-                await CopyLengthAsync(upstream, browser, length, token).ConfigureAwait(false);
+                await CopyLengthAsync(upstream, browser, length, token, capture).ConfigureAwait(false);
                 if (await ReadLineAsync(upstream, token).ConfigureAwait(false) != "") throw new IOException("Invalid render chunk terminator.");
                 await WriteAsync(browser, "\r\n"u8.ToArray(), token).ConfigureAwait(false);
             }
         }
         else if (headers.TryGetValue("Content-Length", out var length))
-            await CopyLengthAsync(upstream, browser, long.Parse(length, CultureInfo.InvariantCulture), token).ConfigureAwait(false);
-        else await PumpAsync(upstream, browser, token).ConfigureAwait(false);
+            await CopyLengthAsync(upstream, browser, long.Parse(length, CultureInfo.InvariantCulture), token, capture).ConfigureAwait(false);
+        else await PumpAsync(upstream, browser, token, capture: capture).ConfigureAwait(false);
     }
 
     private static async Task<string> ReadLineAsync(Stream stream, CancellationToken token)
@@ -282,7 +297,8 @@ internal static class RenderStreamRelay
         throw new IOException("Render chunk line too large.");
     }
 
-    private static async Task CopyLengthAsync(Stream source, Stream target, long length, CancellationToken token)
+    private static async Task CopyLengthAsync(Stream source, Stream target, long length, CancellationToken token,
+        Action<ReadOnlyMemory<byte>>? capture = null)
     {
         var bytes = new byte[16 * 1024];
         while (length > 0)
@@ -290,6 +306,7 @@ internal static class RenderStreamRelay
             var read = await ReadAsync(source, bytes.AsMemory(0, (int)Math.Min(length, bytes.Length)), token).ConfigureAwait(false);
             if (read == 0) throw new IOException("Truncated render body.");
             await WriteAsync(target, bytes.AsMemory(0, read), token).ConfigureAwait(false);
+            capture?.Invoke(bytes.AsMemory(0, read));
             length -= read;
         }
     }
@@ -305,13 +322,17 @@ internal static class RenderStreamRelay
         }
     }
 
-    private static async Task PumpAsync(Stream source, Stream target, CancellationToken token, bool idleDeadline = true)
+    private static async Task PumpAsync(Stream source, Stream target, CancellationToken token, bool idleDeadline = true,
+        Action<ReadOnlyMemory<byte>>? capture = null)
     {
         var bytes = new byte[16 * 1024];
         int read;
         while ((read = idleDeadline ? await ReadAsync(source, bytes, token).ConfigureAwait(false)
                    : await source.ReadAsync(bytes, token).ConfigureAwait(false)) > 0)
+        {
             await WriteAsync(target, bytes.AsMemory(0, read), token).ConfigureAwait(false);
+            capture?.Invoke(bytes.AsMemory(0, read));
+        }
     }
 
     private static async Task<int> ReadAsync(Stream stream, Memory<byte> bytes, CancellationToken token)

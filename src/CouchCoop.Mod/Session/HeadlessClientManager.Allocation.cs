@@ -248,6 +248,7 @@ public sealed partial class HeadlessClientManager
                 {
                     // Headless still live → share it (e.g. a second browser tab with the same name).
                     CouchCoopLog.Stderr($"headless reuse slot={slot} pid={SlotPidLocked(slot)} name={name} newSession={sessionId:N}");
+                    ForgetPrewarmedLocked(slot);
                     // Still a BINDING (this session now owns the slot), so report it: the live instance's netId
                     // may have lost its name override in the meantime (e.g. a lobby disconnect cleared it), and
                     // re-asserting costs one idempotent action.

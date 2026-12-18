@@ -16,8 +16,26 @@ internal static class CustomAssetCatalogTests
             var hash = items[0].Key.Split('/')[^1];
             if (AssetDownloadCatalog.Resolve(cache.RootPath, hash) is null) throw new Exception("Catalog resource cannot be read");
             if (AssetDownloadCatalog.Resolve(cache.RootPath, "../../settings.save") is not null) throw new Exception("Catalog accepted traversal");
+            var streamBody = new byte[] { 5, 6, 7, 8 };
+            var streamHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(streamBody));
+            using var coded = new MemoryStream();
+            using (var gzip = new System.IO.Compression.GZipStream(coded, System.IO.Compression.CompressionLevel.SmallestSize, true))
+                gzip.Write(streamBody);
+            await StreamDownloadCache.SaveAsync(root, streamHash, coded.ToArray(), "gzip", default);
+            var streamItems = StreamDownloadCache.List(root);
+            if (streamItems is not [{ Bytes: 4 }] || streamItems[0].Key != "sha256/" + streamHash)
+                throw new Exception("Stream catalog did not list decoded identity bytes.");
+            await StreamDownloadCache.SaveAsync(root, new string('a', 64), streamBody, null, default);
+            await StreamDownloadCache.SaveAsync(root, new string('a', 64), streamBody, "gzip", default);
+            if (StreamDownloadCache.List(root).Length != 1 || StreamDownloadCache.Resolve(root, "../secret") is not null)
+                throw new Exception("Stream cache accepted a bad hash.");
+            Directory.CreateDirectory(Path.Combine(root, "sha256"));
+            var texture = new byte[] { 9, 10 };
+            var textureHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(texture));
+            await File.WriteAllBytesAsync(Path.Combine(root, "sha256", textureHash + ".ktx2"), texture);
+            if (StreamDownloadCache.List(root).Length != 2) throw new Exception("Prepared stream texture was omitted.");
             await using (var server = new CouchCoopBrowserServer(new StaticSpaFileProvider(root), null!,
-                preferredPort: 13341, resourceCacheRoot: root, isHeadlessClient: true, log: _ => { }))
+                preferredPort: 13341, resourceCacheRoot: root, streamDownloadRoot: root, isHeadlessClient: true, log: _ => { }))
             {
                 var address = await server.StartAsync();
                 using var client = new HttpClient { BaseAddress = address };
@@ -27,6 +45,14 @@ internal static class CustomAssetCatalogTests
                 if (!downloaded.SequenceEqual(new byte[] { 1, 2, 3, 4 })) throw new Exception("Catalog HTTP route returned incorrect bytes");
                 var stale = await client.GetAsync("/custom/cache/res/" + hash + "?b=stale");
                 if (stale.StatusCode != System.Net.HttpStatusCode.NotFound) throw new Exception("Catalog accepted a stale resource version");
+                using var streamCatalog = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync("/custom/cache/catalog?renderer=stream"));
+                if (streamCatalog.RootElement.GetProperty("scope").GetString() != "host-cached-stream-resources"
+                    || streamCatalog.RootElement.GetProperty("items").GetArrayLength() != 2) throw new Exception("Stream HTTP catalog invalid.");
+                if (!(await client.GetByteArrayAsync("/custom/cache/stream/" + streamHash)).SequenceEqual(streamBody))
+                    throw new Exception("Stream HTTP route returned the coded body.");
+                await File.WriteAllBytesAsync(StreamDownloadCache.Resolve(root, streamHash)!, [0, 0, 0, 0]);
+                if ((await client.GetAsync("/custom/cache/stream/" + streamHash)).StatusCode != System.Net.HttpStatusCode.NotFound)
+                    throw new Exception("Stream HTTP served corrupt bytes.");
             }
             File.Delete(Path.ChangeExtension(AssetDownloadCatalog.Resolve(cache.RootPath, hash)!, ".meta"));
             if (AssetDownloadCatalog.List(cache.RootPath, "test-version").Length != 0) throw new Exception("Catalog included an incomplete cache entry");

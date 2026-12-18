@@ -25,6 +25,22 @@ internal static class CustomPrewarmTests
             throw new Exception("A roster seat claim retained a prewarm placeholder.");
         manager.StopPrewarmedSeats();
         if (manager.CountLiveSeatProcesses() != 2) throw new Exception("Roster claim was stopped.");
+        using var named = new HeadlessClientManager(_ => new Process(++launches),
+            (_, _) => Task.FromResult(true), registerProcessExit: false);
+        if (!await named.PrewarmNextSeatAsync(name: "  Carol  ")) throw new Exception("Named prewarm failed.");
+        var readyLaunches = launches;
+        if (await named.PrewarmNextSeatAsync(name: "CAROL") || launches != readyLaunches)
+            throw new Exception("Duplicate prewarm name launched another process.");
+        var other = await named.EnsureHeadlessAsync(Guid.NewGuid(), "Dan", default);
+        if (other != 13367 || named.PrewarmedCount != 1) throw new Exception("Other name consumed a reserved seat.");
+        var carol = await named.EnsureHeadlessAsync(Guid.NewGuid(), "carol", default);
+        if (carol != 13357 || named.PrewarmedCount != 0) throw new Exception("Same name did not claim the reserved instance.");
+        named.StopPrewarmedSeats();
+        if (named.CountLiveSeatProcesses() != 2) throw new Exception("Named claimed seat was stopped.");
+        using var stopped = new HeadlessClientManager(_ => new Process(++launches),
+            (_, _) => Task.FromResult(true), registerProcessExit: false);
+        await stopped.PrewarmNextSeatAsync(name: "Eve"); stopped.StopPrewarmedSeats();
+        if (!await stopped.PrewarmNextSeatAsync(name: "Eve")) throw new Exception("Stop retained the reserved name.");
     }
     private sealed class Process(int id) : IHeadlessProcess
     {

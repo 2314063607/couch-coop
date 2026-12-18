@@ -2,7 +2,6 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import { traffic, resetTraffic } from "./traffic";
 import { mirrorSettings } from "@/mirror/mirrorSettings";
-import CacheDownloadPanel from "./CacheDownloadPanel.vue";
 const expanded = ref(false);
 const panel = ref<HTMLElement>();
 const position = ref<{ x: number; y: number }>();
@@ -95,7 +94,6 @@ function saveData(refreshRate = 12): void {
       <button @click="saveData()">应用省流设置</button> <button @click="saveData(4)">更省流（4 FPS）</button>
       <button @click="resetTraffic">重置统计</button>
       <button @click="resetPosition">面板归位</button>
-      <CacheDownloadPanel />
     </div>
   </aside>
 </template>
