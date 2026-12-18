@@ -32,6 +32,7 @@ internal static class CouchCoopQrLayoutContractTests
         ButtonRectMatchesTheAgreedGeometry();
         ConnectionCompanionClearsTheQrCard();
         SeatModCompanionMirrorsTheConnectionCard();
+        PrewarmControlsShareTheVisibleCompanionStrip();
 
         Console.WriteLine("CouchCoopQrLayoutContractTests: ok");
     }
@@ -363,6 +364,20 @@ internal static class CouchCoopQrLayoutContractTests
             "confirm and cancel fit side by side");
         Expect(CouchCoopSeatModLayout.ListHeight >= CouchCoopSeatModLayout.RowHeight * 4,
             "the list shows several rows before it scrolls");
+    }
+
+    private static void PrewarmControlsShareTheVisibleCompanionStrip()
+    {
+        const float cardBottom = (1080f + CouchCoopConnectionLayout.Height) / 2f;
+        const float phoneBottom = cardBottom - CouchCoopPhoneTextureButton.Gap;
+        var top = phoneBottom - CouchCoopPhoneTextureButton.Height - CouchCoopPrewarmPanel.Gap
+            - CouchCoopPrewarmPanel.Height;
+        Expect(top >= CouchCoopConnectionLayout.Top,
+            "prewarm controls stay inside the visible companion strip above the connection card");
+        var statusWidth = CouchCoopConnectionLayout.Width - CouchCoopPrewarmPanel.NameWidth
+            - CouchCoopPrewarmPanel.StartWidth - CouchCoopPrewarmPanel.StopWidth - 4 * CouchCoopPrewarmPanel.Gap;
+        Expect(statusWidth >= 24f,
+            "name and both buttons leave visible room for status without overflowing the card width");
     }
 
     private static void Expect(bool condition, string because)
