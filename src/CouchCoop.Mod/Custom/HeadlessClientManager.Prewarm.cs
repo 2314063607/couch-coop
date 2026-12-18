@@ -8,6 +8,39 @@ public sealed partial class HeadlessClientManager
     public event Action? PrewarmChanged;
     public int PrewarmedCount { get { lock (_lock) return _prewarmed.Count; } }
 
+    /// <summary>
+    /// Snapshot of every live managed process for the host's manual shutdown menu. Uses the seat netId as the
+    /// stable action identity, including instances outside the current lobby cap and instances retained between games.
+    /// </summary>
+    public IReadOnlyList<ManagedInstanceDescription> DescribeLiveInstances()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting) return [];
+            var instances = new List<ManagedInstanceDescription>();
+            foreach (var (slot, process) in _processBySlot)
+            {
+                try
+                {
+                    if (process.HasExited) continue;
+                }
+                catch
+                {
+                    continue;
+                }
+                instances.Add(new ManagedInstanceDescription(
+                    SlotToNetId(slot),
+                    slot,
+                    ClaimedNameForSlotLocked(slot),
+                    _prewarmed.ContainsKey(slot),
+                    _persistentSlots.Contains(slot),
+                    _detachedSlots.Contains(slot)));
+            }
+            instances.Sort((left, right) => left.NetId.CompareTo(right.NetId));
+            return instances;
+        }
+    }
+
     public async Task<bool> PrewarmNextSeatAsync(CancellationToken cancellationToken = default, string? name = null)
     {
         if (RunInProgress) return false;
@@ -95,6 +128,24 @@ public sealed partial class HeadlessClientManager
     }
 
     /// <summary>
+    /// Host-controlled shutdown for one managed instance, whether it is prewarmed, claimed by a browser,
+    /// detached during a reconnect, or waiting between games. The netId is the stable seat identity.
+    /// </summary>
+    public bool StopInstance(ulong netId)
+    {
+        if (!TryNetIdToSlot(netId, SlotCeiling, out var slot)) return false;
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting || !ShutdownSlotLocked(slot, graceful: false)) return false;
+            RemoveManualShutdownBindingsLocked(slot);
+        }
+        EvictStoppedPeers([netId]);
+        CouchCoopLog.Stderr($"manual instance shutdown netId={netId} stopped=1");
+        PrewarmChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
     /// Host-controlled shutdown for every managed instance, whether it is prewarmed, claimed by a browser,
     /// detached during a reconnect, or waiting between games.
     /// </summary>
@@ -108,11 +159,7 @@ public sealed partial class HeadlessClientManager
             {
                 var netId = SlotToNetId(slot);
                 if (!ShutdownSlotLocked(slot, graceful: false)) continue;
-                foreach (var session in _sessionToSlot.Where(pair => pair.Value == slot).Select(pair => pair.Key).ToArray())
-                    _sessionToSlot.Remove(session);
-                RemoveNameForSlotLocked(slot);
-                _prewarmed.Remove(slot);
-                _persistentSlots.Remove(slot);
+                RemoveManualShutdownBindingsLocked(slot);
                 freed.Add(netId);
             }
             _prewarmRequests.Clear();
@@ -121,13 +168,26 @@ public sealed partial class HeadlessClientManager
             _pendingPeerCleanup.Clear();
         }
 
-        foreach (var netId in freed)
+        EvictStoppedPeers(freed);
+        CouchCoopLog.Stderr($"manual instance shutdown stopped={freed.Count}");
+        PrewarmChanged?.Invoke();
+        return freed.Count;
+    }
+
+    private void RemoveManualShutdownBindingsLocked(int slot)
+    {
+        foreach (var session in _sessionToSlot.Where(pair => pair.Value == slot).Select(pair => pair.Key).ToArray())
+            _sessionToSlot.Remove(session);
+        RemoveNameForSlotLocked(slot);
+        _pendingPeerCleanup.Remove(slot);
+    }
+
+    private void EvictStoppedPeers(IEnumerable<ulong> netIds)
+    {
+        foreach (var netId in netIds)
         {
             try { _evictStalePeer?.Invoke(netId); }
             catch (Exception exception) { CouchCoopLog.Stderr($"manual instance shutdown peer cleanup failed netId={netId}: {exception.Message}"); }
         }
-        CouchCoopLog.Stderr($"manual instance shutdown stopped={freed.Count}");
-        PrewarmChanged?.Invoke();
-        return freed.Count;
     }
 }

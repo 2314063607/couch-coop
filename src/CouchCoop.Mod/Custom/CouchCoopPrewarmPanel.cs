@@ -11,7 +11,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     internal const float StopWidth = 144f;
     internal const float Gap = 6f;
     private readonly Button _start = new() { Text = "预启动实例" };
-    private readonly Button _stop = new() { Text = "关闭全部实例" };
+    private readonly MenuButton _stop = new() { Text = "关闭实例", TooltipText = "从运行中的实例里选择一个单独关闭" };
     private readonly Label _error = new() { Visible = false, ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
     private readonly Label _status = new() { Visible = false, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, ClipText = true };
     private readonly LineEdit _name = new() { PlaceholderText = "实例名称", TooltipText = "填写名称后，同名玩家可直接加入此实例；留空允许任意新名字加入", MaxLength = 64 };
@@ -45,7 +45,8 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _name.AddThemeFontOverride("font", _status.GetThemeFont("font"));
         _name.AddThemeFontSizeOverride("font_size", 21);
         _start.Pressed += Start;
-        _stop.Pressed += StopAll;
+        _stop.AboutToPopup += BuildStopMenu;
+        _stop.GetPopup().IdPressed += StopInstance;
         TreeExiting += () => Bind(null);
     }
     public void Bind(HeadlessClientManager? manager)
@@ -67,12 +68,37 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _error.Visible = false;
     }
 
-    private void StopAll()
+    private void BuildStopMenu()
     {
-        if (_manager is null || _starting) return;
-        var stopped = _manager.StopAllInstances();
+        var popup = _stop.GetPopup();
+        popup.Clear();
+        var instances = _manager?.DescribeLiveInstances() ?? [];
+        if (instances.Count == 0)
+        {
+            popup.AddItem("没有运行中的实例", -1);
+            popup.SetItemDisabled(0, true);
+            return;
+        }
+        foreach (var instance in instances)
+            popup.AddItem(InstanceLabel(instance), checked((int)instance.NetId));
+    }
+
+    private static string InstanceLabel(ManagedInstanceDescription instance)
+    {
+        var name = string.IsNullOrWhiteSpace(instance.Name) ? "未命名" : instance.Name;
+        var state = instance.Prewarmed ? "预启动"
+            : instance.Persistent ? "跨局保留"
+            : instance.Detached ? "待机"
+            : "运行中";
+        return $"{name} · 实例 {instance.Slot} · {state}";
+    }
+
+    private void StopInstance(long id)
+    {
+        if (_manager is null || _starting || id <= 0 || id > int.MaxValue) return;
+        var stopped = _manager.StopInstance((ulong)id);
         Render();
-        if (stopped == 0) ShowStatus("没有可关闭的实例");
+        if (!stopped) ShowStatus("该实例已停止或无法关闭");
     }
     private async void Start()
     {
