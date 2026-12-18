@@ -46,6 +46,8 @@ internal static class CustomPrewarmTests
 
         await RetainsInstancesAcrossGamesAsync();
         await RejoinRequestReachesRetainedInstanceAsync();
+        await StopsOnlyTheSelectedInstanceAsync();
+        await StopsSelectedPrewarmedInstanceAsync();
     }
 
     private static async Task RetainsInstancesAcrossGamesAsync()
@@ -69,7 +71,7 @@ internal static class CustomPrewarmTests
         if (ann is null || ann.HasExited || manager.CountLiveSeatProcesses() != 1)
             throw new Exception("A completed-game seat closed or was reaped automatically.");
 
-        if (manager.StopAllInstances() != 1 || !ann.HasExited || manager.CountLiveSeatProcesses() != 0
+        if (!manager.StopInstance(1002) || !ann.HasExited || manager.CountLiveSeatProcesses() != 0
             || manager.HasNameClaim("Ann"))
             throw new Exception("Manual shutdown did not close and release the retained seat.");
 
@@ -111,6 +113,61 @@ internal static class CustomPrewarmTests
         var requested = HeadlessConnectionControl.Shared.Snapshot(control.Slot, control.Generation);
         if (requested?.RejoinGeneration is null or <= 0)
             throw new Exception("The retained instance did not receive a rejoin generation.");
+        manager.StopAllInstances();
+    }
+
+    private static async Task StopsOnlyTheSelectedInstanceAsync()
+    {
+        var processes = new List<Process>();
+        var evicted = new List<ulong>();
+        using var manager = new HeadlessClientManager(_ =>
+        {
+            var process = new Process(9200 + processes.Count);
+            processes.Add(process);
+            return process;
+        }, (_, _) => Task.FromResult(true), evictStalePeer: evicted.Add, registerProcessExit: false);
+
+        if (await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Alice", default) != 13357
+            || await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Bob", default) != 13367)
+            throw new Exception("Individual-stop test could not launch both seats.");
+
+        var instances = manager.DescribeLiveInstances();
+        if (instances.Count != 2
+            || instances[0] is not { NetId: 1002, Slot: 2, Name: "Alice", Prewarmed: false }
+            || instances[1] is not { NetId: 1003, Slot: 3, Name: "Bob", Prewarmed: false })
+            throw new Exception("Live instance snapshot did not identify both seats by stable netId and name.");
+
+        if (!manager.StopInstance(1002) || !processes[0].HasExited || processes[1].HasExited
+            || manager.CountLiveSeatProcesses() != 1 || manager.HasNameClaim("Alice")
+            || !manager.HasNameClaim("Bob") || manager.NetIdForClaimedName("Bob") != 1003
+            || manager.DescribeLiveInstances() is not [{ NetId: 1003, Name: "Bob" }]
+            || evicted.Count != 1 || evicted[0] != 1002)
+            throw new Exception("Individual stop affected another seat, retained the stopped claim, or evicted the wrong peer.");
+
+        if (manager.StopInstance(1002) || manager.CountLiveSeatProcesses() != 1
+            || !manager.StopInstance(1003) || manager.CountLiveSeatProcesses() != 0
+            || manager.DescribeLiveInstances().Count != 0 || manager.HasNameClaim("Bob"))
+            throw new Exception("Repeated individual shutdown was not isolated to its stable netId.");
+    }
+
+    private static async Task StopsSelectedPrewarmedInstanceAsync()
+    {
+        var processes = new List<Process>();
+        using var manager = new HeadlessClientManager(_ =>
+        {
+            var process = new Process(9300 + processes.Count);
+            processes.Add(process);
+            return process;
+        }, (_, _) => Task.FromResult(true), registerProcessExit: false);
+
+        if (!await manager.PrewarmNextSeatAsync(name: "Keep"))
+            throw new Exception("Individual-stop prewarm test could not launch its seat.");
+        var instance = manager.DescribeLiveInstances().Single();
+        if (instance is not { NetId: 1002, Slot: 2, Name: "Keep", Prewarmed: true }
+            || !manager.StopInstance(instance.NetId) || !processes[0].HasExited
+            || manager.CountLiveSeatProcesses() != 0 || manager.HasNameClaim("Keep")
+            || !await manager.PrewarmNextSeatAsync(name: "Keep"))
+            throw new Exception("Stopping one prewarmed instance did not release its exact process and name.");
         manager.StopAllInstances();
     }
     private sealed class Process(int id) : IHeadlessProcess
