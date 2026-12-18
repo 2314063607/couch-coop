@@ -25,6 +25,25 @@ using Spirectl.Sts2.Core.Reference;
 using Spirectl.Sts2.Core.SceneInspection;
 using Spirectl.Sts2.Embedding;
 
+if (args is [WindowsSeatProcessLauncherTests.ChildVerb, var rawProbeHandle, ..])
+{
+    Environment.ExitCode = WindowsSeatProcessLauncherTests.RunInheritanceChild(rawProbeHandle);
+    return;
+}
+
+if (args is [WindowsSeatProcessLauncherTests.SleepChildVerb, var rawSleepMs, ..]
+    && int.TryParse(rawSleepMs, out var sleepMs))
+{
+    Thread.Sleep(sleepMs);
+    return;
+}
+
+if (args is ["windows-seat-launch", ..])
+{
+    WindowsSeatProcessLauncherTests.Run();
+    return;
+}
+
 if (args is [MultiplayerNameStoreTests.ReadChildVerb, ..])
 {
     MultiplayerNameStoreTests.RunReadChild();
@@ -1365,6 +1384,7 @@ RunGroup(StreamCardRewardPlacementTests.Run);
 RunGroup(StreamCreaturePlacementTests.Run);
 RunGroup(StreamEnergyPlacementTests.Run);
 RunGroup(HeadlessTermSignalTests.Run);
+RunGroup(WindowsSeatProcessLauncherTests.Run);
 RunGroup(SeatStopEventTests.Run);
 RunGroup(ConnectionRegistryTests.Run);
 RunGroup(ConnectionDeviceLabelTests.Run);
