@@ -399,6 +399,28 @@ public sealed partial class HeadlessClientManager
         {
             stopEvent = SeatStopEvent.PrepareLaunch(psi, OperatingSystem.IsWindows(), Environment.ProcessId, slot,
                 SeatStopEvent.Create);
+            // Process.Start uses CreateProcess(..., bInheritHandles=true) on Windows. That hands every seat an
+            // inherited copy of Godot's bound ENet UDP socket; retaining the seat between games then keeps port
+            // 33771 occupied after the host stops its listener. Launch seats with an explicit no-inheritance
+            // CreateProcess call on Windows, where Godot creates that socket with an inheritable WinSock handle.
+            if (OperatingSystem.IsWindows())
+            {
+                var started = WindowsSeatProcessLauncher.Start(psi);
+                try
+                {
+                    _windowsSeatJob.Assign(() => started.DangerousHandle);
+                    CouchCoopLog.Stderr($"headless spawned slot={slot} pid={started.Id}");
+                    var ownedWindows = new WindowsOsHeadlessProcess(started, stopEvent);
+                    stopEvent = null;
+                    return ownedWindows;
+                }
+                catch
+                {
+                    started.Dispose();
+                    throw;
+                }
+            }
+
             var proc = Process.Start(psi);
             if (proc != null)
             {

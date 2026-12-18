@@ -232,3 +232,51 @@ internal sealed class OsHeadlessProcess(Process process, ISeatStopEvent? stopEve
         process.Dispose();
     }
 }
+
+/// <summary>
+/// Windows implementation over the process handle returned by <see cref="WindowsSeatProcessLauncher"/>.
+/// Liveness and exit code come from the native handle directly; tree termination opens a Process by PID only at
+/// the moment a hard stop is requested.
+/// </summary>
+internal sealed class WindowsOsHeadlessProcess(
+    WindowsStartedProcess started, ISeatStopEvent? stopEvent = null)
+    : IHeadlessProcess, IHeadlessProcessExitSignal, IDisposable
+{
+    public int Id => started.Id;
+    public bool HasExited => started.HasExited;
+    public int ExitCode => started.ExitCode;
+
+    public Task WaitForExitAsync(CancellationToken cancellationToken)
+        => started.WaitForExitAsync(cancellationToken);
+
+    public bool RequestGracefulStop()
+    {
+        try { return stopEvent?.Set() ?? false; }
+        catch { return false; }
+    }
+
+    public void KillForHostExit() => Kill();
+
+    public void Kill()
+    {
+        if (!started.HasExited)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(started.Id);
+                process.Kill(entireProcessTree: true);
+            }
+            catch (ArgumentException)
+            {
+                // The seat exited between the liveness check and opening the PID.
+            }
+        }
+        started.WaitForExit(1000);
+    }
+
+    public void Dispose()
+    {
+        stopEvent?.Dispose();
+        started.Dispose();
+    }
+}
