@@ -13,6 +13,7 @@ public sealed class HeadlessConnectionControl
     private readonly object _gate = new();
     private readonly List<Entry> _entries = [];
     private long _refusedTotal;
+    private long _nextRejoinGeneration;
     private HeadlessConnectionRejection _lastRefusal;
     public event Action<HeadlessConnectionControlSnapshot>? StatusChanged;
 
@@ -111,7 +112,7 @@ public sealed class HeadlessConnectionControl
             try { ((Action<HeadlessConnectionControlSnapshot>)observer)(snapshot); }
             catch { /* An observer cannot make an authenticated heartbeat fail. */ }
         }
-        return new HeadlessConnectionObserveResult(true, snapshot.ShutdownRequested);
+        return new HeadlessConnectionObserveResult(true, snapshot.ShutdownRequested, snapshot.RejoinGeneration);
     }
 
     /// <summary>Record an entry-less refusal from OUTSIDE <see cref="_gate"/> and answer <c>Rejected</c>.</summary>
@@ -146,6 +147,21 @@ public sealed class HeadlessConnectionControl
             if (entry is null) return false;
             entry.ShutdownRequested = true;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Ask a live seat to join the host's next multiplayer lobby. The generation is repeated on every heartbeat
+    /// until the seat advances to it, so a missed command response cannot strand a retained instance.
+    /// </summary>
+    public long RequestRejoin(int slot, long generation)
+    {
+        lock (_gate)
+        {
+            var entry = _entries.FirstOrDefault(candidate => candidate.Slot == slot && candidate.Generation == generation);
+            if (entry is null) return 0;
+            entry.RejoinGeneration = ++_nextRejoinGeneration;
+            return entry.RejoinGeneration;
         }
     }
 
@@ -198,6 +214,7 @@ public sealed class HeadlessConnectionControl
         public DateTimeOffset? ObservedAtUtc { get; set; }
         public long? ObservedMonotonicTick { get; set; }
         public bool ShutdownRequested { get; set; }
+        public long RejoinGeneration { get; set; }
         /// <summary>How many statuses this seat has had accepted, and how many refused, and why the last one was.</summary>
         public long Accepted { get; set; }
         public long Refused { get; set; }
@@ -209,7 +226,7 @@ public sealed class HeadlessConnectionControl
         public HeadlessConnectionControlSnapshot ToSnapshot()
             => new(
                 Slot, Generation, SourceSessionId, LastStatus, ObservedAtUtc, ObservedMonotonicTick,
-                ShutdownRequested, Accepted, Refused, LastRefusal, LastChannel, FileAccepted);
+                ShutdownRequested, Accepted, Refused, LastRefusal, LastChannel, FileAccepted, RejoinGeneration);
     }
 }
 
@@ -263,11 +280,12 @@ public sealed record HeadlessConnectionStatus(
     [property: JsonPropertyName("namesHash"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? NamesHash = null,
     [property: JsonPropertyName("namesUnavailable"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool NamesUnavailable = false);
+    bool NamesUnavailable = false,
+    bool Standby = false);
 
-public sealed record HeadlessConnectionObserveResult(bool Accepted, bool ShutdownRequested)
+public sealed record HeadlessConnectionObserveResult(bool Accepted, bool ShutdownRequested, long RejoinGeneration = 0)
 {
-    public static HeadlessConnectionObserveResult Rejected { get; } = new(false, false);
+    public static HeadlessConnectionObserveResult Rejected { get; } = new(false, false, 0);
 }
 
 /// <summary>Why one status was refused. <see cref="None"/> only ever means "none has been".</summary>
@@ -341,4 +359,5 @@ public sealed record HeadlessConnectionControlSnapshot(
     long RefusedCount = 0,
     HeadlessConnectionRejection LastRefusal = HeadlessConnectionRejection.None,
     HeadlessStatusChannel LastChannel = HeadlessStatusChannel.Http,
-    long FileAcceptedCount = 0);
+    long FileAcceptedCount = 0,
+    long RejoinGeneration = 0);

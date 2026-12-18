@@ -5,12 +5,20 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 
 namespace CouchCoop.Mod.Patches;
 
 /// <summary>
 /// Makes a HEADLESS co-op instance EXIT when its connection to the host game is permanently gone, instead of
 /// parking forever behind STS2's network-error / "report a bug" modal.
+///
+/// <para>
+/// EXCEPTION — the normal end of a multiplayer run. The host sends its end-of-run disconnect code before returning
+/// to the menu; the seat then enters standby instead of exiting, suppresses the main menu's automatic join until
+/// the host opens the next lobby, and reconnects when the host sends a rejoin generation over the control channel.
+/// Other disconnects keep the exit behavior below, and the host-owned process still terminates with the host.
+/// </para>
 ///
 /// <para>THE DEFECT.</para>
 /// A headless instance is a real ENet client of the host's game, but it has no human and no retry: the client
@@ -68,6 +76,7 @@ internal static class HeadlessDisconnectExitPatch
     [
         (typeof(NErrorPopup), nameof(NErrorPopup.Create), [typeof(NetErrorInfo)]),
         (typeof(NetClientGameService), nameof(NetClientGameService.OnDisconnectedFromHost), [typeof(ulong), typeof(NetErrorInfo)]),
+        (typeof(NMainMenu), "CheckCommandLineArgs", Type.EmptyTypes),
     ];
 
     internal static void Apply()
@@ -92,7 +101,15 @@ internal static class HeadlessDisconnectExitPatch
                 typeof(NetClientGameService),
                 nameof(NetClientGameService.OnDisconnectedFromHost),
                 [typeof(ulong), typeof(NetErrorInfo)],
+                prefix: nameof(PrefixOnDisconnectedFromHost),
                 postfix: nameof(PostfixOnDisconnectedFromHost));
+
+            PatchOne(
+                harmony,
+                typeof(NMainMenu),
+                "CheckCommandLineArgs",
+                Type.EmptyTypes,
+                prefix: nameof(PrefixSkipAutoJoinWhileStandby));
         }
     }
 
@@ -205,8 +222,24 @@ internal static class HeadlessDisconnectExitPatch
     // never blocked by the last-gasp send; the sequence is one-shot, so repeat notifications are free.
     private static void PostfixOnDisconnectedFromHost(NetErrorInfo info)
     {
+        if (info.GetReason() == NetError.QuitGameOver && HeadlessGameContinuity.Standby)
+        {
+            HeadlessGameContinuity.ScheduleReturnToMainMenu();
+            return;
+        }
         RequestExit(Describe(info));
     }
+
+    private static bool PrefixOnDisconnectedFromHost(NetErrorInfo info)
+    {
+        if (info.GetReason() == NetError.QuitGameOver)
+            HeadlessGameContinuity.EnterStandby();
+        return true;
+    }
+
+    // The seat stays on the main menu between games until the host requests a rejoin. Keeping the fastmp
+    // override present is still necessary because the next main menu uses that same path to join.
+    private static bool PrefixSkipAutoJoinWhileStandby() => HeadlessGameContinuity.AllowAutoJoin;
 
     /// <summary>
     /// Turn the game's rendered disconnect info into the reason the exit sequence records — a known connection

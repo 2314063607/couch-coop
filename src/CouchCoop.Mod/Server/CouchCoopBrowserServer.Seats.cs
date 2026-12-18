@@ -155,41 +155,9 @@ public sealed partial class CouchCoopBrowserServer
             // Host only: a headless client has no manager and publishes no names.
             publishNames: _headlessManager is { } manager ? manager.PublishRosterNames : null,
             resendSessions: ResendSessions,
-            reapDetachedSeats: _headlessManager is not null && envelopeFactory is not null ? ReapDetachedHeadless : null,
+            // Live instances survive the end of a run; only the host or host-process exit closes them.
+            reapDetachedSeats: null,
             log: _log);
-
-    // Reaps kept-alive (detached) headless instances. The HeadlessClientManager only holds detached slots after a mid-run
-    // browser disconnect; a reconnect clears them, so this frees only browsers that never came back. The caller decides
-    // WHEN: once the game has left both the run and any lobby (see CouchCoopRosterChange.HasLeftRunAndLobby).
-    private void ReapDetachedHeadless()
-    {
-        if (_headlessManager is null || envelopeFactory is null)
-        {
-            return;
-        }
-
-        var freed = _headlessManager.ReapDetachedSlots();
-        if (freed.Count == 0)
-        {
-            return;
-        }
-
-        // Evict the (already game-disconnected at run-end) ENet peers and drop their name overrides. Idempotent —
-        // DisconnectClient is a no-op if the peer is already gone.
-        //
-        // Clearing the override IS correct here, unlike on a plain browser disconnect: ReapDetachedSlots only
-        // returns netIds whose name→slot CLAIM it just dropped, so these seats are genuinely gone (the player did
-        // not come back before the run ended) and nothing is reserved for them. Every other disconnect path keeps
-        // the claim for a reconnect and must therefore KEEP the override — clearing it would fall the nameplate back
-        // to the durable mp_names.json roster, which may still name an earlier holder of that netId. See the
-        // matching comment in CouchCoopWebSocketConnection's disconnect handler for the full rule.
-        var lobby = new CouchCoopLobbyParticipation(envelopeFactory.RuntimeHost);
-        foreach (var netId in freed)
-        {
-            lobby.DisconnectClient(netId);
-            lobby.ClearClientName(netId);
-        }
-    }
 
     // The host's shared seat directory (see _mirrorSeats). On a headless client instance — or a host that could not
     // resolve its own exe — there is no seat table to read, so the directory is built without one and reports every

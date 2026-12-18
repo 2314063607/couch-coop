@@ -949,7 +949,9 @@ public sealed partial class CouchCoopBrowserServer(
             return;
         }
 
-        await HttpResponseWriter.WriteJsonAsync(stream, HttpStatusCode.OK, new { shutdown = observed.ShutdownRequested }, cancellationToken).ConfigureAwait(false);
+        await HttpResponseWriter.WriteJsonAsync(stream, HttpStatusCode.OK,
+            new { shutdown = observed.ShutdownRequested, rejoinGeneration = observed.RejoinGeneration }, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static bool TryBearer(string? authorization, out string token)

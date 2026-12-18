@@ -345,6 +345,14 @@ internal static class ConnectionControlRouteTests
                 "{\"Sequence\":2,\"NativePhase\":\"Connecting\",\"ConnectedChildBrowserCount\":65}");
             Assert(manyBrowsers.StatusCode == HttpStatusCode.OK,
                 "status reporting does not impose a lower browser limit than the configurable server");
+
+            var rejoinGeneration = HeadlessConnectionControl.Shared.RequestRejoin(82, 7);
+            var rejoin = await SendAsync(client, "route-token", 7, StatusJson(3));
+            Assert(rejoinGeneration > 0 && rejoin.StatusCode == HttpStatusCode.OK,
+                "a rejoin request is delivered on the next accepted status");
+            Assert(await rejoin.Content.ReadAsStringAsync() is var rejoinBody
+                   && rejoinBody.Contains($"\"rejoinGeneration\":{rejoinGeneration}", StringComparison.Ordinal),
+                "the status response carries the host's rejoin generation");
         }
         finally
         {

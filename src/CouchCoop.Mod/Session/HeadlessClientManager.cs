@@ -28,8 +28,8 @@ public sealed partial class HeadlessClientManager : IDisposable
     private const ulong BaseNetId = 1000UL;
 
     // A screen lock or refresh should not cold-start a new copy of the game. Keep the lobby seat for a short
-    // return to the phone; a player who leaves still frees their process and lobby slot within two minutes.
-    // Run seats keep the existing, stronger lifetime: until the host leaves the run and lobby.
+    // return to the phone; a player who leaves a fresh lobby frees their slot within two minutes. Run seats and
+    // seats retained after a completed game stay until the host closes them or the host process exits.
     internal static readonly TimeSpan BrowserReconnectGrace = TimeSpan.FromMinutes(2);
 
     // How long to wait for a SIGTERM'd headless to exit on its own (ENet leave + teardown) before
@@ -163,6 +163,9 @@ public sealed partial class HeadlessClientManager : IDisposable
     // Seats retained after a browser disconnect: for the run's duration, or a bounded lobby reconnect grace.
     // Reaped once the host has left both run and lobby, or quits; cleared when the browser reclaims the seat.
     private readonly HashSet<int> _detachedSlots = [];
+    // Live seats that crossed a completed run. The host keeps these processes across game boundaries and owns
+    // their shutdown; they are not reaped by run-end or lobby-disconnect cleanup.
+    private readonly HashSet<int> _persistentSlots = [];
     private readonly Func<int, IHeadlessProcess?> _launcher;
     private readonly bool _supportsSharedRelay;
     // Probe used by WaitForReadyAsync to decide when a freshly spawned headless is serving on its port.

@@ -5,17 +5,17 @@ using Timer = System.Threading.Timer;
 
 namespace CouchCoop.Mod.Connections;
 
-/// <summary>Retains connection history through scene transitions and expires it when hosting ends.</summary>
+/// <summary>Retains live seats across multiplayer games and asks them to rejoin when the next host lobby opens.</summary>
 /// <remarks>
 /// While monitoring, the tracker is driven by the game's own "the active screen may have changed" event
 /// (<see cref="GameScreenContext.SubscribeUpdated"/>) rather than a poll: a hosting session's end is a screen
 /// transition (back to the menu), so there is nothing to catch between two screen-changed events. It exists only
 /// while a browser or an owned headless seat needs hosting supervision. A detached browser seat still owns a live
-/// process and therefore keeps this monitor alive until run-end reaping. With zero demand, neither the
+/// process and therefore keeps this monitor alive until the host closes it. With zero demand, neither the
 /// subscription nor the one-second expiry timer exists.
 /// <para>
 /// There is deliberately no backstop for a game build whose screen event cannot be resolved: the tracker then
-/// logs that once and does nothing, and hosting ends only through the transport's own end signal
+/// logs that once and does nothing, and the transport's own end signal remains the only fallback
 /// (<see cref="CouchCoopHostTransport.HostingEnded"/>). Polling game state to cover that case is what this class
 /// used to do, and it is the recurring full-state read the empty-host dormancy rule exists to prevent.
 /// </para>
@@ -24,7 +24,8 @@ internal sealed class ConnectionHostingTracker : IDisposable
 {
     private readonly object _hostingEndGate = new();
     private readonly object _gate = new();
-    private readonly HeadlessClientManager? _manager;
+    private readonly Action _prepareInstances;
+    private readonly Action _requestRejoin;
     private readonly IHostingSessionFacts _facts;
     private readonly Func<Action, IDisposable?> _subscribeScreenChanged;
     private readonly Action<Action> _scheduleEvaluation;
@@ -38,6 +39,7 @@ internal sealed class ConnectionHostingTracker : IDisposable
     private long _activeGeneration;
     private bool _disposed;
     private bool _hasHosted;
+    private bool _awaitingRejoin;
     private long? _leftAt;
     // Same log-once idiom as CouchCoopHostTransport's _peerReadFailureLogged, so a process that never resolves the
     // game's screen event says so a single time rather than once per monitoring start.
@@ -59,9 +61,11 @@ internal sealed class ConnectionHostingTracker : IDisposable
 
     internal ConnectionHostingTracker(
         HeadlessClientManager? manager, IHostingSessionFacts facts,
-        Func<Action, IDisposable?> subscribeScreenChanged, Action<Action> scheduleEvaluation, TimeProvider time)
+        Func<Action, IDisposable?> subscribeScreenChanged, Action<Action> scheduleEvaluation, TimeProvider time,
+        Action? prepareInstances = null, Action? requestRejoin = null)
     {
-        _manager = manager;
+        _prepareInstances = prepareInstances ?? (() => manager?.PrepareForNextGame());
+        _requestRejoin = requestRejoin ?? (() => manager?.RequestRejoinInstances());
         _facts = facts;
         _subscribeScreenChanged = subscribeScreenChanged;
         _scheduleEvaluation = scheduleEvaluation;
@@ -269,6 +273,7 @@ internal sealed class ConnectionHostingTracker : IDisposable
             return;
         }
 
+        var requestRejoin = false;
         lock (_gate)
         {
             if (_disposed || !HasDemandLocked || _activeGeneration != generation)
@@ -278,6 +283,11 @@ internal sealed class ConnectionHostingTracker : IDisposable
 
             if (hostActive && (inRun || onLobbyScreen))
             {
+                if (_awaitingRejoin && onLobbyScreen && !inRun)
+                {
+                    _awaitingRejoin = false;
+                    requestRejoin = true;
+                }
                 _hasHosted = true;
                 _leftAt = null;
             }
@@ -286,6 +296,9 @@ internal sealed class ConnectionHostingTracker : IDisposable
                 _leftAt ??= _time.GetTimestamp();
             }
         }
+
+        if (requestRejoin)
+            _requestRejoin();
     }
 
     private void Tick(long generation)
@@ -302,10 +315,10 @@ internal sealed class ConnectionHostingTracker : IDisposable
                 if (_leftAt is not { } left || _time.GetElapsedTime(left) < TimeSpan.FromSeconds(5)) return;
                 _leftAt = null;
                 _hasHosted = false;
+                _awaitingRejoin = true;
             }
 
-            _manager?.EndHosting();
-            ConnectionRegistry.Shared.HostingEnded();
+            _prepareInstances();
         }
     }
 
@@ -321,10 +334,10 @@ internal sealed class ConnectionHostingTracker : IDisposable
                 }
                 _leftAt = null;
                 _hasHosted = false;
+                _awaitingRejoin = true;
             }
 
-            _manager?.EndHosting();
-            ConnectionRegistry.Shared.HostingEnded();
+            _prepareInstances();
         }
     }
 

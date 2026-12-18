@@ -293,6 +293,12 @@ public sealed partial class HeadlessClientManager
 
     private bool SetTerminalFailure(OwnedConnection owned, HeadlessConnectionStatus? status)
     {
+        if (status?.Standby == true)
+        {
+            if (owned.Failure is not null && IsGenericNativeFailure(owned.Failure.Code))
+                owned.Failure = null;
+            return false;
+        }
         // The seat's specific word on a drop the host has already written down generically — or will, from the
         // same report. Checked ahead of the phase arms below because it is the one case that must be allowed to
         // REPLACE a recorded failure.

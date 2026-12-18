@@ -11,7 +11,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     internal const float StopWidth = 144f;
     internal const float Gap = 6f;
     private readonly Button _start = new() { Text = "预启动实例" };
-    private readonly Button _stop = new() { Text = "停止待加入实例" };
+    private readonly Button _stop = new() { Text = "关闭全部实例" };
     private readonly Label _error = new() { Visible = false, ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
     private readonly Label _status = new() { Visible = false, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, ClipText = true };
     private readonly LineEdit _name = new() { PlaceholderText = "实例名称", TooltipText = "填写名称后，同名玩家可直接加入此实例；留空允许任意新名字加入", MaxLength = 64 };
@@ -45,7 +45,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _name.AddThemeFontOverride("font", _status.GetThemeFont("font"));
         _name.AddThemeFontSizeOverride("font_size", 21);
         _start.Pressed += Start;
-        _stop.Pressed += () => _manager?.StopPrewarmedSeats();
+        _stop.Pressed += StopAll;
         TreeExiting += () => Bind(null);
     }
     public void Bind(HeadlessClientManager? manager)
@@ -60,11 +60,19 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     {
         _start.Disabled = _manager is null || _starting;
         _name.Editable = !_starting;
-        _stop.Disabled = _manager is null || _starting || _manager.PrewarmedCount == 0;
+        _stop.Disabled = _manager is null || _starting || _manager.CountLiveSeatProcesses() == 0;
         _status.Visible = _manager is not null;
-        _status.Text = _starting ? "启动中…" : $"待加入 {_manager?.PrewarmedCount ?? 0}";
+        _status.Text = _starting ? "启动中…" : $"运行中实例 {_manager?.CountLiveSeatProcesses() ?? 0}";
         _status.TooltipText = _status.Text;
         _error.Visible = false;
+    }
+
+    private void StopAll()
+    {
+        if (_manager is null || _starting) return;
+        var stopped = _manager.StopAllInstances();
+        Render();
+        if (stopped == 0) ShowStatus("没有可关闭的实例");
     }
     private async void Start()
     {

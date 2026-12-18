@@ -1,4 +1,6 @@
+using CouchCoop.Mod.Connections;
 using CouchCoop.Mod.Session;
+using CouchCoop.Mod.Tests;
 
 internal static class CustomPrewarmTests
 {
@@ -41,6 +43,75 @@ internal static class CustomPrewarmTests
             (_, _) => Task.FromResult(true), registerProcessExit: false);
         await stopped.PrewarmNextSeatAsync(name: "Eve"); stopped.StopPrewarmedSeats();
         if (!await stopped.PrewarmNextSeatAsync(name: "Eve")) throw new Exception("Stop retained the reserved name.");
+
+        await RetainsInstancesAcrossGamesAsync();
+        await RejoinRequestReachesRetainedInstanceAsync();
+    }
+
+    private static async Task RetainsInstancesAcrossGamesAsync()
+    {
+        var launches = 0;
+        Process? ann = null;
+        using var manager = new HeadlessClientManager(_ =>
+        {
+            ann = new Process(++launches);
+            return ann;
+        }, (_, _) => Task.FromResult(true), registerProcessExit: false);
+        var browser = Guid.NewGuid();
+        if (await manager.EnsureHeadlessAsync(browser, "Ann", default) != 13357)
+            throw new Exception("Cross-game test could not launch its claimed seat.");
+
+        if (manager.PrepareForNextGame() != 1) throw new Exception("PrepareForNextGame did not retain the live seat.");
+        BrowserDisconnectSeat.Apply(manager, browser, () => false,
+            _ => throw new Exception("A retained seat must not evict its peer on browser disconnect."),
+            _ => throw new Exception("A retained seat must not clear its name on browser disconnect."));
+        manager.ReapDetachedSlots();
+        if (ann is null || ann.HasExited || manager.CountLiveSeatProcesses() != 1)
+            throw new Exception("A completed-game seat closed or was reaped automatically.");
+
+        if (manager.StopAllInstances() != 1 || !ann.HasExited || manager.CountLiveSeatProcesses() != 0
+            || manager.HasNameClaim("Ann"))
+            throw new Exception("Manual shutdown did not close and release the retained seat.");
+
+        using var prewarmed = new HeadlessClientManager(_ => new Process(++launches),
+            (_, _) => Task.FromResult(true), registerProcessExit: false);
+        if (!await prewarmed.PrewarmNextSeatAsync(name: "Keep")) throw new Exception("Retained-seat prewarm failed.");
+        prewarmed.PrepareForNextGame();
+        prewarmed.ReapDetachedSlots();
+        if (prewarmed.CountLiveSeatProcesses() != 1)
+            throw new Exception("A retained prewarmed instance was reaped across games.");
+        if (prewarmed.StopAllInstances() != 1 || prewarmed.CountLiveSeatProcesses() != 0
+            || !await prewarmed.PrewarmNextSeatAsync(name: "Keep"))
+            throw new Exception("Manual shutdown did not release the retained prewarmed name.");
+        prewarmed.StopAllInstances();
+    }
+
+    private static async Task RejoinRequestReachesRetainedInstanceAsync()
+    {
+        var process = new Process(9100);
+        using var manager = new HeadlessClientManager(_ => process,
+            (_, _) => Task.FromResult(true), registerProcessExit: false);
+        manager.ConfigureConnectionMonitoring(_ => true, () => 12345);
+        var session = HeadlessConnectionLifecycleTests.BeginAttempt();
+        var joining = manager.EnsureHeadlessAsync(session, "Rejoin", default);
+        var control = await HeadlessConnectionLifecycleTests.WaitForControlAsync(session);
+        HeadlessConnectionLifecycleTests.RegisterKnown(control, session, "rejoin-token");
+        var ready = HeadlessConnectionControl.Shared.Observe("rejoin-token", control.Generation,
+            new HeadlessConnectionStatus(1, "Connecting", null, null, 1, CloudSaveIsolated: true));
+        if (!ready.Accepted || await joining.WaitAsync(TimeSpan.FromSeconds(2)) is null)
+            throw new Exception("Rejoin test seat did not become ready.");
+
+        manager.PrepareForNextGame();
+        HeadlessConnectionControl.Shared.Observe("rejoin-token", control.Generation,
+            new HeadlessConnectionStatus(2, "standby", null, null, 0, CloudSaveIsolated: true, Standby: true));
+        await Task.Delay(400);
+        if (process.HasExited) throw new Exception("A healthy standby seat was stopped by the host monitor.");
+        if (manager.RequestRejoinInstances() != 1)
+            throw new Exception("The next lobby did not request a rejoin for the retained instance.");
+        var requested = HeadlessConnectionControl.Shared.Snapshot(control.Slot, control.Generation);
+        if (requested?.RejoinGeneration is null or <= 0)
+            throw new Exception("The retained instance did not receive a rejoin generation.");
+        manager.StopAllInstances();
     }
     private sealed class Process(int id) : IHeadlessProcess
     {

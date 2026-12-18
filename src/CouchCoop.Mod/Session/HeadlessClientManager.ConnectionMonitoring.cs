@@ -221,6 +221,26 @@ public sealed partial class HeadlessClientManager
                 var status = ObserveSeatStatusFile(
                     owned, HeadlessConnectionControl.Shared.Snapshot(owned.Slot, owned.Generation));
                 var native = status?.Status;
+                if (native?.Standby == true)
+                {
+                    // The host ended the previous run. The seat is healthy and intentionally parked between
+                    // games, so neither the missing ENet membership nor the prior disconnect is a failure.
+                    if (owned.Failure is not null && IsGenericNativeFailure(owned.Failure.Code))
+                        owned.Failure = null;
+                    if (owned.Process!.HasExited)
+                        owned.Failure ??= ProcessExitedIssue(owned.Process);
+                    if (status is null || !Fresh(status))
+                        owned.Failure ??= new("child-status-lost", "The client game stopped responding to the host.",
+                            "Retry the connection. Copy this report if the client becomes unresponsive again.",
+                            "No authenticated child heartbeat arrived for 10 seconds.");
+                    if (owned.Failure is not null)
+                    {
+                        await StopFailedConnectionAsync(owned).ConfigureAwait(false);
+                        return;
+                    }
+                    await Task.Delay(250).ConfigureAwait(false);
+                    continue;
+                }
                 SetTerminalFailure(owned, native);
                 var member = (_monitorMembershipProbe ?? _membershipProbe!)(SlotToNetId(owned.Slot));
                 // Keep diagnosing after handoff because the browser path can fail after the host reaches the seat.
@@ -365,6 +385,7 @@ public sealed partial class HeadlessClientManager
         {
             foreach (var slot in _processBySlot.Keys.ToArray()) ShutdownSlotLocked(slot, graceful: false);
             _sessionToSlot.Clear(); _nameToSlot.Clear(); _detachedSlots.Clear(); _browserAttempts.Clear();
+            _persistentSlots.Clear();
             _pendingPeerCleanup.Clear();
         }
     }
