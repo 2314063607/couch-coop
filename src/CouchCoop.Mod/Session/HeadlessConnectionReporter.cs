@@ -140,6 +140,7 @@ public sealed class HeadlessConnectionReporter : IDisposable
     private readonly string _token;
     private readonly long _generation;
     private readonly Action<string> _requestShutdown;
+    private readonly Action<long>? _requestRejoin;
     private readonly IDisposable _subscription;
     private readonly Timer _heartbeat;
     private readonly object _reportGate = new();
@@ -147,22 +148,25 @@ public sealed class HeadlessConnectionReporter : IDisposable
     private MultiplayerConnectionSnapshot? _native;
     private int _disposed;
     private bool _sending;
+    private long _lastRejoinGeneration;
     private TaskCompletionSource? _activeReport;
     private TaskCompletionSource? _pendingReport;
 
-    private HeadlessConnectionReporter(CouchCoopRuntimeHost runtime, Uri endpoint, string token, long generation, Action<string> requestShutdown)
+    private HeadlessConnectionReporter(CouchCoopRuntimeHost runtime, Uri endpoint, string token, long generation,
+        Action<string> requestShutdown, Action<long>? requestRejoin)
     {
         _endpoint = endpoint;
         _token = token;
         _generation = generation;
         _requestShutdown = requestShutdown;
+        _requestRejoin = requestRejoin;
         _native = runtime.GetCurrentMultiplayerConnection();
         _subscription = runtime.SubscribeMultiplayerConnection(OnNativeConnection);
         _heartbeat = new Timer(_ => QueueReport(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         QueueReport();
     }
 
-    public static void Initialize(CouchCoopRuntimeHost runtime, Action<string> requestShutdown)
+    public static void Initialize(CouchCoopRuntimeHost runtime, Action<string> requestShutdown, Action<long>? requestRejoin = null)
     {
         if (!TryReadEnvironment(out var endpoint, out var token, out var generation, out var fault))
         {
@@ -174,7 +178,7 @@ public sealed class HeadlessConnectionReporter : IDisposable
         {
             _current?.Dispose();
             Volatile.Write(ref _relayReady, 0);
-            _current = new HeadlessConnectionReporter(runtime, endpoint, token, generation, requestShutdown);
+            _current = new HeadlessConnectionReporter(runtime, endpoint, token, generation, requestShutdown, requestRejoin);
         }
     }
 
@@ -234,7 +238,16 @@ public sealed class HeadlessConnectionReporter : IDisposable
             if (_native is { } previous && snapshot.Sequence < previous.Sequence) return;
             if (_native is { Phase: MultiplayerConnectionPhase.Failed } && snapshot.Phase == MultiplayerConnectionPhase.Disconnected)
                 return;
+            if (snapshot.Phase == MultiplayerConnectionPhase.Connecting && HeadlessGameContinuity.RejoinRequested)
+                HeadlessGameContinuity.NoteRejoinStarted();
             _native = snapshot;
+            // The host intentionally ended the run. Keep reporting a healthy standby state so the host monitor
+            // retains this process and waits for its explicit rejoin command.
+            if (HeadlessGameContinuity.Standby)
+            {
+                QueueReport();
+                return;
+            }
             if (snapshot.Phase == MultiplayerConnectionPhase.Failed)
             {
                 // The shutdown sequence arms its backstop before FlushAsync publishes this terminal status.
@@ -305,11 +318,12 @@ public sealed class HeadlessConnectionReporter : IDisposable
         try
         {
             var native = _native;
+            var standby = HeadlessGameContinuity.Standby;
             status = new HeadlessConnectionStatus(
                 NextSequence(),
-                native?.Phase.ToString() ?? "starting",
-                Bound(native?.Error?.Code, 128),
-                Bound(native?.Error?.NativeDetail, 2048),
+                standby ? "standby" : native?.Phase.ToString() ?? "starting",
+                standby ? null : Bound(native?.Error?.Code, 128),
+                standby ? null : Bound(native?.Error?.NativeDetail, 2048),
                 Volatile.Read(ref _browserCount),
                 Volatile.Read(ref _browserPort),
                 ViewerArrivals(),
@@ -317,7 +331,8 @@ public sealed class HeadlessConnectionReporter : IDisposable
                 // heartbeat rather than once at startup, because the host's check is "the last thing this seat
                 // said", and a fact stated once is a fact the host would have to remember on the seat's behalf.
                 HeadlessSeatCloudIsolationGuard.Installed,
-                Volatile.Read(ref _relayReady) != 0);
+                Volatile.Read(ref _relayReady) != 0,
+                standby);
             if (Forced is { } forced)
             {
                 Report("control-status-failed", ForcedCause, started);
@@ -350,6 +365,11 @@ public sealed class HeadlessConnectionReporter : IDisposable
             // so a blocked POST no longer prevents capture disarm; the host's bounded shutdown grace covers it.
             var command = await response.Content.ReadFromJsonAsync<HeadlessConnectionControlResponse>().ConfigureAwait(false);
             if (command?.Shutdown == true) _requestShutdown("host-requested-shutdown");
+            else if (command is { RejoinGeneration: > 0 } && command.RejoinGeneration > _lastRejoinGeneration)
+            {
+                _lastRejoinGeneration = command.RejoinGeneration;
+                _requestRejoin?.Invoke(command.RejoinGeneration);
+            }
         }
         catch (Exception exception)
         {
@@ -784,5 +804,5 @@ public sealed class HeadlessConnectionReporter : IDisposable
         ClearFallback();
     }
 
-    private sealed record HeadlessConnectionControlResponse(bool Shutdown);
+    private sealed record HeadlessConnectionControlResponse(bool Shutdown, long RejoinGeneration = 0);
 }

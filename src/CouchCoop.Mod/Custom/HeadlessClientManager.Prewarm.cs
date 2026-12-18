@@ -93,4 +93,41 @@ public sealed partial class HeadlessClientManager
         foreach (var netId in freed) _evictStalePeer?.Invoke(netId);
         PrewarmChanged?.Invoke();
     }
+
+    /// <summary>
+    /// Host-controlled shutdown for every managed instance, whether it is prewarmed, claimed by a browser,
+    /// detached during a reconnect, or waiting between games.
+    /// </summary>
+    public int StopAllInstances()
+    {
+        var freed = new List<ulong>();
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting) return 0;
+            foreach (var slot in _processBySlot.Keys.ToArray())
+            {
+                var netId = SlotToNetId(slot);
+                if (!ShutdownSlotLocked(slot, graceful: false)) continue;
+                foreach (var session in _sessionToSlot.Where(pair => pair.Value == slot).Select(pair => pair.Key).ToArray())
+                    _sessionToSlot.Remove(session);
+                RemoveNameForSlotLocked(slot);
+                _prewarmed.Remove(slot);
+                _persistentSlots.Remove(slot);
+                freed.Add(netId);
+            }
+            _prewarmRequests.Clear();
+            _prewarmNames.Clear();
+            _browserAttempts.Clear();
+            _pendingPeerCleanup.Clear();
+        }
+
+        foreach (var netId in freed)
+        {
+            try { _evictStalePeer?.Invoke(netId); }
+            catch (Exception exception) { CouchCoopLog.Stderr($"manual instance shutdown peer cleanup failed netId={netId}: {exception.Message}"); }
+        }
+        CouchCoopLog.Stderr($"manual instance shutdown stopped={freed.Count}");
+        PrewarmChanged?.Invoke();
+        return freed.Count;
+    }
 }

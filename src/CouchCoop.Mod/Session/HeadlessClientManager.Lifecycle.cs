@@ -166,6 +166,7 @@ public sealed partial class HeadlessClientManager
             var freed = new List<ulong>();
             foreach (var slot in _detachedSlots.ToList())
             {
+                if (_persistentSlots.Contains(slot)) continue;
                 CouchCoopLog.Stderr($"reaping detached headless on run-end slot={slot} pid={SlotPidLocked(slot)} netId={SlotToNetId(slot)}");
                 RemoveNameForSlotLocked(slot);
                 if (ShutdownSlotLocked(slot, graceful: false))
@@ -175,9 +176,65 @@ public sealed partial class HeadlessClientManager
                     freed.Add(SlotToNetId(slot));
                 }
             }
-            _detachedSlots.Clear();
+            _detachedSlots.RemoveWhere(_persistentSlots.Contains);
             return freed;
         }
+    }
+
+    /// <summary>
+    /// Retains every live seat across the end of a run so the same processes can join the host's next multiplayer
+    /// lobby. Browser claims, names and control registrations stay intact; only the host's explicit shutdown or
+    /// the process exiting removes one of these seats.
+    /// </summary>
+    public int PrepareForNextGame()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting) return 0;
+            var live = 0;
+            foreach (var (slot, process) in _processBySlot)
+            {
+                if (ProcessExited(process)) continue;
+                _persistentSlots.Add(slot);
+                live++;
+            }
+            foreach (var owned in _ownedConnections.Values)
+            {
+                if (owned.Failure is not null && IsGenericNativeFailure(owned.Failure.Code))
+                    owned.Failure = null;
+            }
+            if (live > 0)
+                CouchCoopLog.Stderr($"headless instances retained for the next game count={live}");
+            return live;
+        }
+    }
+
+    /// <summary>Ask every retained live instance to reconnect when the host has opened a new lobby.</summary>
+    public int RequestRejoinInstances()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting) return 0;
+            var requested = 0;
+            foreach (var owned in _ownedConnections.Values)
+            {
+                if (owned.Process is null || ProcessExited(owned.Process)) continue;
+                if (owned.Failure is not null && IsGenericNativeFailure(owned.Failure.Code))
+                    owned.Failure = null;
+                if (HeadlessConnectionControl.Shared.RequestRejoin(owned.Slot, owned.Generation) > 0)
+                    requested++;
+            }
+            if (requested > 0)
+                CouchCoopLog.Stderr($"headless instances requested to join the next game count={requested}");
+            return requested;
+        }
+    }
+
+    /// <summary>Whether a browser session's live seat has crossed a game boundary and is host-owned until stopped.</summary>
+    public bool ShouldRetainAcrossGames(Guid sessionId)
+    {
+        lock (_lock)
+            return _sessionToSlot.TryGetValue(sessionId, out var slot) && _persistentSlots.Contains(slot);
     }
 
     private void RegisterHostExit()
@@ -315,6 +372,7 @@ public sealed partial class HeadlessClientManager
             _nameToSlot.Clear();
             _sessionToSlot.Clear();
             _detachedSlots.Clear();
+            _persistentSlots.Clear();
             _pendingPeerCleanup.Clear();
             foreach (var slot in _ownedConnections.Keys.ToArray()) ForgetConnectionLocked(slot);
             QueueOwnedSeatCountChangedLocked();
@@ -434,6 +492,7 @@ public sealed partial class HeadlessClientManager
         _processBySlot.Remove(slot);
         _prewarmed.Remove(slot);
         _detachedSlots.Remove(slot);
+        _persistentSlots.Remove(slot);
         QueueOwnedSeatCountChangedLocked();
         ForgetConnectionLocked(slot);
         proc.Dispose();

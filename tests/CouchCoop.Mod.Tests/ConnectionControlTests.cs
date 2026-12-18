@@ -6,6 +6,7 @@ internal static class ConnectionControlTests
     {
         AcceptsOnlyCurrentAuthenticatedGeneration();
         ShutdownRequestIsReturnedOnNextObservation();
+        RejoinRequestIsReturnedOnNextObservation();
         ReplacesPriorGenerationForSlot();
         RejectsUnboundedStatus();
         return Task.CompletedTask;
@@ -37,6 +38,20 @@ internal static class ConnectionControlTests
         Assert(control.RequestShutdown(3, 11), "host marks the current generation for shutdown");
         var observed = control.Observe("token-b", 11, new HeadlessConnectionStatus(1, "Failed", "native-network-error", null, 0));
         Assert(observed.Accepted && observed.ShutdownRequested, "accepted status receives shutdown command");
+    }
+
+    private static void RejoinRequestIsReturnedOnNextObservation()
+    {
+        var control = new HeadlessConnectionControl();
+        control.Register(6, 12, Guid.NewGuid(), "token-rejoin");
+        var generation = control.RequestRejoin(6, 12);
+        Assert(generation > 0, "host assigns a rejoin generation to a live seat");
+        var observed = control.Observe("token-rejoin", 12,
+            new HeadlessConnectionStatus(1, "standby", null, null, 0, CloudSaveIsolated: true, Standby: true));
+        Assert(observed.Accepted && observed.RejoinGeneration == generation,
+            "the next authenticated status receives the rejoin generation");
+        Assert(control.Snapshot(6, 12)?.RejoinGeneration == generation,
+            "the rejoin generation remains visible to the host monitor");
     }
 
     private static void ReplacesPriorGenerationForSlot()

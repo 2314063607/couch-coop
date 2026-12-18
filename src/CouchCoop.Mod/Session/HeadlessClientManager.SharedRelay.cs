@@ -149,6 +149,28 @@ public sealed partial class HeadlessClientManager
                 var status = ObserveSeatStatusFile(
                     owned, HeadlessConnectionControl.Shared.Snapshot(owned.Slot, owned.Generation));
                 var report = status?.Status;
+                if (report?.Standby == true)
+                {
+                    if (owned.Failure is not null && IsGenericNativeFailure(owned.Failure.Code))
+                        owned.Failure = null;
+                    if (owned.Process is not null && ProcessExited(owned.Process))
+                        owned.Failure ??= ProcessExitedIssue(owned.Process);
+                    if (status is null || !Fresh(status))
+                        owned.Failure ??= new ConnectionIssue("child-status-lost",
+                            "The client game stopped responding to the host.",
+                            "Retry the connection. Copy this report if the client becomes unresponsive again.",
+                            "No authenticated child heartbeat arrived for 10 seconds.");
+                    if (owned.Failure is not null)
+                    {
+                        await StopFailedConnectionAsync(owned).ConfigureAwait(false);
+                        return;
+                    }
+                    var standbyUntilStale = status?.ObservedMonotonicTick is { } standbyTick
+                        ? TimeSpan.FromSeconds(10) - Stopwatch.GetElapsedTime(standbyTick)
+                        : TimeSpan.FromSeconds(10);
+                    await signals.WaitAsync(standbyUntilStale).ConfigureAwait(false);
+                    continue;
+                }
                 SetTerminalFailure(owned, report);
                 if (owned.Process is not null && ProcessExited(owned.Process))
                     owned.Failure ??= ProcessExitedIssue(owned.Process);

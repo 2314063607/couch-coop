@@ -420,7 +420,8 @@ public static class CouchCoopMod
             if (IsHeadlessClient) Session.HeadlessClientNameSync.Start(_runtime);
             if (IsHeadlessClient) Session.HeadlessConnectionReporter.Initialize(
                 _runtime,
-                reason => HeadlessDisconnectExitPatch.RequestExit(reason));
+                reason => HeadlessDisconnectExitPatch.RequestExit(reason),
+                generation => Session.HeadlessGameContinuity.RequestRejoin(generation));
             if (SeatLatProbe.Enabled)
                 GameDeferred.Post(() => TryFeature("latency-probe", SeatLatProbe.Install));
             if (!IsHeadlessClient) GameSeatLoadedMods.ScheduleCapture();

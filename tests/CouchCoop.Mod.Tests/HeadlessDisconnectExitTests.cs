@@ -44,7 +44,38 @@ internal static class HeadlessDisconnectExitTests
         await AFailedRefinedReasonReportStillQuits();
         await AGenericSecondReasonNeverDisplacesASpecificOne();
         await RefinementHappensAtMostOnceAndNeverThrows();
-        Console.WriteLine("HeadlessDisconnectExitTests: 26 passed.");
+        ContinuityCarriesARejoinRequestedBeforeStandby();
+        Console.WriteLine("HeadlessDisconnectExitTests: 27 passed.");
+    }
+
+    private static void ContinuityCarriesARejoinRequestedBeforeStandby()
+    {
+        HeadlessGameContinuity.ResetForTests();
+        try
+        {
+            Assert(HeadlessGameContinuity.AllowAutoJoin && !HeadlessGameContinuity.Standby,
+                "an ordinary seat starts with the game's normal auto-join available");
+
+            HeadlessGameContinuity.EnterStandby();
+            Assert(HeadlessGameContinuity.Standby && !HeadlessGameContinuity.AllowAutoJoin,
+                "the end-of-run disconnect parks the menu instead of auto-joining the old host");
+
+            HeadlessGameContinuity.ResetForTests();
+            HeadlessGameContinuity.RequestRejoin(1); // before the disconnect callback: no UI marshal yet
+            Assert(HeadlessGameContinuity.AllowAutoJoin && !HeadlessGameContinuity.Standby,
+                "a rejoin requested before standby does not disturb the still-running seat");
+            HeadlessGameContinuity.EnterStandby();
+            Assert(HeadlessGameContinuity.Standby && HeadlessGameContinuity.AllowAutoJoin
+                && HeadlessGameContinuity.RejoinRequested,
+                "the pending rejoin survives the end-of-run transition and permits menu auto-join");
+            HeadlessGameContinuity.NoteRejoinStarted();
+            Assert(!HeadlessGameContinuity.Standby && !HeadlessGameContinuity.RejoinRequested,
+                "the new client consumes the pending rejoin and leaves standby");
+        }
+        finally
+        {
+            HeadlessGameContinuity.ResetForTests();
+        }
     }
 
     // The seat learns its refusal as a rendered NetErrorInfo — free text — and the host panel resolves its copy

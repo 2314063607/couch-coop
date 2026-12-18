@@ -102,7 +102,8 @@ internal sealed partial class BrowserServerRouteTests
     // The server acts on the observer's rosters, through the real listener, a real seat manager and a fake seat process:
     //   * the first roster and every CHANGED one re-send the gated viewer's session, once; a repeat sends nothing;
     //   * a roster the observer could not read (null) does nothing at all, and nothing retries it;
-    //   * detached seats are reaped only once the game has left BOTH the run and any lobby;
+    //   * leaving the run and lobby keeps the seat alive for the next game;
+    //   * only the host's explicit shutdown terminates that retained seat;
     //   * a roster read by an observer that has since stopped is dropped.
     private static async Task AssertRosterObserverDrivesTheServerAsync(string rootPath)
     {
@@ -113,6 +114,7 @@ internal sealed partial class BrowserServerRouteTests
         using var manager = new HeadlessClientManager(
             launcher: _ => seat,
             readinessProbe: (_, _) => Task.FromResult(true),
+            evictStalePeer: _ => Interlocked.Increment(ref peerEvictions),
             maxSeatsProbe: () => 3, registerProcessExit: false);
         var browser = Guid.NewGuid();
         Expect(await manager.EnsureHeadlessAsync(browser, "Ann", default) is not null, "a seat is launched for the browser");
@@ -144,7 +146,7 @@ internal sealed partial class BrowserServerRouteTests
         _ = await ReadNextWsMessageOfTypeAsync(gated, "session");
         Expect(await SessionsUntilPongAsync(gated, settleMs: 300) == 0, "a changed roster re-sends exactly once");
 
-        // 2. No reap while the game is in a lobby, in the run (including its end-of-run summary), or could not be read.
+        // 2. No shutdown while the game is in a lobby, in the run (including its end-of-run summary), or unreadable.
         roster.Push(CouchCoopRosterObserverTests.InRun());
         _ = await ReadNextWsMessageOfTypeAsync(gated, "session");
         roster.Push(CouchCoopRosterObserverTests.Roster(2));
@@ -161,7 +163,8 @@ internal sealed partial class BrowserServerRouteTests
         await Task.Delay(300);
         Expect(!seat.Killed, "a roster from a stopped observer is dropped: it reaps nothing");
 
-        // 4. The next viewer starts a fresh observer, and leaving to the menu reaps the detached seat.
+        // 4. The next viewer starts a fresh observer. Leaving to the menu keeps the seat for the next game;
+        //    the host's explicit shutdown is what closes it.
         using var second = new ClientWebSocket();
         await second.ConnectAsync(
             new UriBuilder(baseUri) { Scheme = "ws", Path = "/ws", Query = "watch=0&staticBg=0&cardFlight=1&handTween=1&trailDrive=0" }.Uri,
@@ -170,10 +173,15 @@ internal sealed partial class BrowserServerRouteTests
         Expect(await WaitForAsync(() => roster.Active && roster.Subscribes == 2), "a new viewer starts a new observer");
         var actionsBefore = runtime.Calls.Count(call => call == "ExecuteAction");
         roster.Push(CouchCoopRosterObserverTests.Menu());
-        Expect(await WaitForAsync(() => seat.Killed), "leaving to the menu reaps the detached seat");
-        Expect(await WaitForAsync(() => Volatile.Read(ref peerEvictions) == 1
-            && runtime.Calls.Count(call => call == "ExecuteAction") >= actionsBefore + 1),
-            "…evicts its peer through the host runtime and clears its name override");
+        await Task.Delay(300);
+        Expect(!seat.Killed, "leaving to the menu keeps the instance alive for the next game");
+        Expect(Volatile.Read(ref peerEvictions) == 0
+            && runtime.Calls.Count(call => call == "ExecuteAction") == actionsBefore,
+            "returning to the menu does not evict the retained seat's peer or clear its name");
+        Expect(manager.StopAllInstances() == 1, "the host can close a retained instance manually");
+        Expect(seat.Killed, "manual host shutdown terminates the retained instance");
+        Expect(Volatile.Read(ref peerEvictions) == 1,
+            "manual shutdown evicts the retained instance's peer through the host runtime");
         await CloseWebSocketSilentlyAsync(second);
         await server.StopAsync();
     }
