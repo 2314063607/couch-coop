@@ -93,7 +93,8 @@ public sealed partial class CouchCoopWebSocketConnection
     // client renders, new deltas COALESCE, so the next send is the latest — the stream self-paces to the
     // client's real frame rate, always showing newest state, never backing up. Starts granted (one free send);
     // a self-heal timeout (driven by incoming deltas) re-grants if an ack is ever lost so a client can't stall.
-    private bool _sceneCredit = true;
+    private const int MaxSceneCredits = 2;
+    private int _sceneCredits = MaxSceneCredits;
     private long _lastSceneSendMs;
     private const long SceneAckTimeoutMs = 500;
     // Consecutive unexpected (non-transport) drain failures since the last successful send. Only the first one

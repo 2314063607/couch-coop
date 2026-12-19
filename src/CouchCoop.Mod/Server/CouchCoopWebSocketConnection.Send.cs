@@ -67,14 +67,14 @@ public sealed partial class CouchCoopWebSocketConnection
     private Task SendBytesAsync(byte[] bytes)
         => SendBytesAsync(bytes, CancellationToken.None);
 
-    private async Task SendBytesAsync(byte[] bytes, CancellationToken cancellationToken,
+    private async Task<bool> SendBytesAsync(byte[] bytes, CancellationToken cancellationToken,
         long? sceneGeneration = null, long? sceneWatchEpoch = null, BrowserEnvelope? sessionEnvelope = null, bool accessUpdate = false, bool sceneFull = false,
         long scenePresentationEpoch = 0, long scenePresentationRevision = 0, HandTargetDelivery? handTargets = null)
     {
         var socket = _socket;
         if (socket is null || socket.State != WebSocketState.Open)
         {
-            return;
+            return false;
         }
 
         await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -86,7 +86,7 @@ public sealed partial class CouchCoopWebSocketConnection
             {
                 lock (_sceneLock)
                 {
-                    if (!AllowsSceneFrame(generation, watchEpoch, scenePresentationEpoch, scenePresentationRevision)) return;
+                    if (!AllowsSceneFrame(generation, watchEpoch, scenePresentationEpoch, scenePresentationRevision)) return false;
                 }
             }
             BrowserEnvelope? sentSession = null;
@@ -135,7 +135,9 @@ public sealed partial class CouchCoopWebSocketConnection
                 if (sentSession is not null)
                     SyncHandTargets(sentSession.RenderStream is not null && sentSession.HostAccess is { Allowed: true } access
                         ? access.Generation : null);
+                return true;
             }
+            return false;
         }
         finally
         {
