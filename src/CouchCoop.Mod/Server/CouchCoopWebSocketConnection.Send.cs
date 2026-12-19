@@ -67,14 +67,14 @@ public sealed partial class CouchCoopWebSocketConnection
     private Task SendBytesAsync(byte[] bytes)
         => SendBytesAsync(bytes, CancellationToken.None);
 
-    private async Task SendBytesAsync(byte[] bytes, CancellationToken cancellationToken,
+    private async Task<bool> SendBytesAsync(byte[] bytes, CancellationToken cancellationToken,
         long? sceneGeneration = null, long? sceneWatchEpoch = null, BrowserEnvelope? sessionEnvelope = null, bool accessUpdate = false, bool sceneFull = false,
         long scenePresentationEpoch = 0, long scenePresentationRevision = 0)
     {
         var socket = _socket;
         if (socket is null || socket.State != WebSocketState.Open)
         {
-            return;
+            return false;
         }
 
         await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -85,7 +85,7 @@ public sealed partial class CouchCoopWebSocketConnection
             {
                 lock (_sceneLock)
                 {
-                    if (!AllowsSceneFrame(generation, watchEpoch, scenePresentationEpoch, scenePresentationRevision)) return;
+                    if (!AllowsSceneFrame(generation, watchEpoch, scenePresentationEpoch, scenePresentationRevision)) return false;
                 }
             }
             if (sessionEnvelope is not null || accessUpdate)
@@ -129,7 +129,9 @@ public sealed partial class CouchCoopWebSocketConnection
                         }
                     }
                 }
+                return true;
             }
+            return false;
         }
         finally
         {

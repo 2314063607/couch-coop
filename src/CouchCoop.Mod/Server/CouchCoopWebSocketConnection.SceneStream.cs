@@ -27,12 +27,12 @@ public sealed partial class CouchCoopWebSocketConnection
             _scenePending = true;
 
             // Self-heal: if a render-ack was lost, re-grant credit after the timeout so the stream can't stall.
-            if (!_sceneCredit && Environment.TickCount64 - _lastSceneSendMs > SceneAckTimeoutMs)
+            if (_sceneCredits == 0 && Environment.TickCount64 - _lastSceneSendMs > SceneAckTimeoutMs)
             {
-                _sceneCredit = true;
+                _sceneCredits = MaxSceneCredits;
             }
 
-            if (!_sceneReady || _scenePumpRunning || !_sceneCredit)
+            if (!_sceneReady || _scenePumpRunning || _sceneCredits == 0)
             {
                 return;
             }
@@ -120,9 +120,9 @@ public sealed partial class CouchCoopWebSocketConnection
             _streamPresentationRevision = presentationRevision = HasSelfRenderStream ? presentation.Revision : 0;
             _sceneCoalescer.Reset();
             _scenePending = false;
-            // A gate-off mid-flight can strand the single send credit; re-grant it so the re-enabled stream
+            // A gate-off mid-flight can strand the send window; re-grant it so the re-enabled stream
             // isn't stalled until the 500ms self-heal.
-            _sceneCredit = true;
+            _sceneCredits = MaxSceneCredits;
             _sceneReady = false;
             _streamAccessGeneration = generation;
             _streamWatchEpoch = watchEpoch;
@@ -209,7 +209,7 @@ public sealed partial class CouchCoopWebSocketConnection
             }
 
             _sceneReady = true;
-            if (_scenePending && !_scenePumpRunning && _sceneCredit)
+            if (_scenePending && !_scenePumpRunning && _sceneCredits > 0)
             {
                 _scenePumpRunning = true;
                 startPump = true;
@@ -229,7 +229,7 @@ public sealed partial class CouchCoopWebSocketConnection
         var startPump = false;
         lock (_sceneLock)
         {
-            _sceneCredit = true;
+            _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
             if (_sceneReady && _scenePending && !_scenePumpRunning)
             {
                 _scenePumpRunning = true;
@@ -249,6 +249,7 @@ public sealed partial class CouchCoopWebSocketConnection
         long watchEpoch = -1;
         long presentationEpoch = -1;
         long presentationRevision = -1;
+        var creditSpent = false;
         try
         {
             while (true)
@@ -256,13 +257,14 @@ public sealed partial class CouchCoopWebSocketConnection
                 CoalescedSceneDelta? toSend;
                 lock (_sceneLock)
                 {
+                    creditSpent = false;
                     generation = _streamAccessGeneration;
                     watchEpoch = _streamWatchEpoch;
                     presentationEpoch = _streamPresentationEpoch;
                     presentationRevision = _streamPresentationRevision;
                     // Stop when the stream is gated off, nothing is pending, OR the client hasn't acked the last
                     // frame (flow control) — an ack (or the self-heal timeout) re-kicks the pump.
-                    if (!WantsSceneStream || !_sceneReady || !_scenePending || !_sceneCredit)
+                    if (!WantsSceneStream || !_sceneReady || !_scenePending || _sceneCredits == 0)
                     {
                         _scenePumpRunning = false;
                         return;
@@ -277,8 +279,9 @@ public sealed partial class CouchCoopWebSocketConnection
                             : (EmptyStructureIndex, EmptyStructureIndex));
                     if (toSend is not null)
                     {
-                        // Consume the credit: no further send until the client acks this frame rendered.
-                        _sceneCredit = false;
+                        // Consume one slot until the client acknowledges a rendered frame.
+                        _sceneCredits--;
+                        creditSpent = true;
                         _lastSceneSendMs = Environment.TickCount64;
                     }
                 }
@@ -319,7 +322,8 @@ public sealed partial class CouchCoopWebSocketConnection
                         if (result.Bytes is null)
                         {
                             // Nothing went on the wire, so no ack will come back for it: restore the credit.
-                            _sceneCredit = true;
+                            _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                            creditSpent = false;
                             if (!foldedMeanwhile && !reseed)
                             {
                                 // Only re-queued work is pending. Resolving it again right now would fail the same
@@ -339,12 +343,16 @@ public sealed partial class CouchCoopWebSocketConnection
                     continue;
                 }
 
-                await SendBytesAsync(bytes, CancellationToken.None, sceneGeneration: generation, sceneWatchEpoch: watchEpoch,
+                var sent = await SendBytesAsync(bytes, CancellationToken.None, sceneGeneration: generation, sceneWatchEpoch: watchEpoch,
                     sceneFull: toSend.Delta.Full, scenePresentationEpoch: presentationEpoch, scenePresentationRevision: presentationRevision).ConfigureAwait(false);
                 lock (_sceneLock)
                 {
                     if (AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
+                    {
+                        if (!sent) _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                        creditSpent = false;
                         _sceneDrainFaults = 0;
+                    }
                 }
             }
         }
@@ -353,6 +361,8 @@ public sealed partial class CouchCoopWebSocketConnection
             // Socket closing/closed mid-drain; teardown removes this connection.
             lock (_sceneLock)
             {
+                if (creditSpent && AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
+                    _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
                 _scenePumpRunning = false;
             }
         }
@@ -371,7 +381,7 @@ public sealed partial class CouchCoopWebSocketConnection
                 _scenePumpRunning = false;
                 if (AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
                 {
-                    _sceneCredit = true;
+                    if (creditSpent) _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
                     _sceneCoalescer.RequestKeyframe();
                     _scenePending = true;
                     if (_sceneReady && _sceneDrainFaults++ == 0)
@@ -380,7 +390,7 @@ public sealed partial class CouchCoopWebSocketConnection
                         restart = true;
                     }
                 }
-                else if (WantsSceneStream && _sceneReady && _scenePending && _sceneCredit)
+                else if (WantsSceneStream && _sceneReady && _scenePending && _sceneCredits > 0)
                 {
                     // A retired worker must release the pump to fresh work without changing its credit
                     // or re-queuing a frame from the retired lifetime.
