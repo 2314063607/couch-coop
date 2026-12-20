@@ -1,4 +1,5 @@
 using System.Reflection;
+using MegaCrit.Sts2.Core.Runs;
 using CouchCoop.Mod.Session;
 using CouchCoop.MirrorProtocol.Envelopes;
 using HarmonyLib;
@@ -77,6 +78,8 @@ internal static class HeadlessDisconnectExitPatch
         (typeof(NErrorPopup), nameof(NErrorPopup.Create), [typeof(NetErrorInfo)]),
         (typeof(NetClientGameService), nameof(NetClientGameService.OnDisconnectedFromHost), [typeof(ulong), typeof(NetErrorInfo)]),
         (typeof(NMainMenu), "CheckCommandLineArgs", Type.EmptyTypes),
+        (typeof(RunManager), "AbandonInternal", Type.EmptyTypes),
+        (typeof(RunManager), "ReturnToMainMenuWithError", [typeof(NetErrorInfo)]),
     ];
 
     internal static void Apply()
@@ -103,6 +106,9 @@ internal static class HeadlessDisconnectExitPatch
                 [typeof(ulong), typeof(NetErrorInfo)],
                 prefix: nameof(PrefixOnDisconnectedFromHost),
                 postfix: nameof(PostfixOnDisconnectedFromHost));
+
+            PatchOne(harmony, typeof(RunManager), "AbandonInternal", Type.EmptyTypes, prefix: nameof(PrefixSkipAbandonInternal));
+            PatchOne(harmony, typeof(RunManager), "ReturnToMainMenuWithError", [typeof(NetErrorInfo)], prefix: nameof(PrefixCoordinateReturn));
 
             PatchOne(
                 harmony,
@@ -222,7 +228,8 @@ internal static class HeadlessDisconnectExitPatch
     // never blocked by the last-gasp send; the sequence is one-shot, so repeat notifications are free.
     private static void PostfixOnDisconnectedFromHost(NetErrorInfo info)
     {
-        if (info.GetReason() == NetError.QuitGameOver && HeadlessGameContinuity.Standby)
+        if (HeadlessGameContinuity.ShouldEnterStandby(info.GetReason(), info.SelfInitiated)
+            && HeadlessGameContinuity.Standby)
         {
             HeadlessGameContinuity.ScheduleReturnToMainMenu();
             return;
@@ -232,9 +239,24 @@ internal static class HeadlessDisconnectExitPatch
 
     private static bool PrefixOnDisconnectedFromHost(NetErrorInfo info)
     {
-        if (info.GetReason() == NetError.QuitGameOver)
+        if (HeadlessGameContinuity.ShouldEnterStandby(info.GetReason(), info.SelfInitiated))
             HeadlessGameContinuity.EnterStandby();
         return true;
+    }
+
+    // Headless-only: do not launch delayed creature kills across run cleanup.
+    private static bool PrefixSkipAbandonInternal(ref Task __result)
+    {
+        __result = Task.CompletedTask;
+        return false;
+    }
+
+    // The disconnect postfix owns the deferred return for retained seats.
+    private static bool PrefixCoordinateReturn(NetErrorInfo info, ref Task __result)
+    {
+        if (!HeadlessGameContinuity.ShouldEnterStandby(info.GetReason(), info.SelfInitiated)) return true;
+        __result = Task.CompletedTask;
+        return false;
     }
 
     // The seat stays on the main menu between games until the host requests a rejoin. Keeping the fastmp

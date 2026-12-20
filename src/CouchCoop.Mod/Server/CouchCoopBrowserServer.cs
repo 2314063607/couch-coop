@@ -459,9 +459,12 @@ public sealed partial class CouchCoopBrowserServer(
         NetworkAdmissionLimiter.Lease httpLease,
         IPAddress remoteAddress,
         CancellationToken cancellationToken,
-        bool bodyEndsAtEof = false)
+        bool bodyEndsAtEof = false, int requestNumber = 1)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        var previousPolicy = HttpResponseWriter.CurrentConnection.Value;
+        var policy = new HttpResponseWriter.ConnectionPolicy();
+        HttpResponseWriter.CurrentConnection.Value = policy;
         CouchCoopHttpRequest? request = null;
         CouchCoopHttpReadResult? requestRead = null;
         try
@@ -472,6 +475,14 @@ public sealed partial class CouchCoopBrowserServer(
                 cancellationToken).ConfigureAwait(false);
             request = requestRead?.Request;
             var requestStream = requestRead?.Stream ?? stream;
+            policy.Head = request?.Method == "HEAD";
+            policy.Eligible = !bodyEndsAtEof && requestNumber < 64
+                && request?.Version == "HTTP/1.1" && request.Method is "GET" or "HEAD"
+                && !request.IsWebSocketUpgrade && request.Header("Upgrade") is null
+                && request.Header("Transfer-Encoding") is null
+                && (request.Header("Content-Length") is null or "0")
+                && !(request.Header("Connection") ?? "").Split(',')
+                    .Any(v => v.Trim().Equals("close", StringComparison.OrdinalIgnoreCase));
             NetworkAdmissionLimiter.Lease? webSocketLease = null;
             if (request?.IsWebSocketUpgrade == true)
             {
@@ -503,6 +514,9 @@ public sealed partial class CouchCoopBrowserServer(
                 }
                 await HandleRequestAsync(requestStream, request, isSecure, remoteAddress, cancellationToken,
                     bodyEndsAtEof).ConfigureAwait(false);
+                if (policy.Reusable)
+                    await ServeCoreAsync(requestStream, isSecure, httpLease, remoteAddress,
+                        cancellationToken, bodyEndsAtEof, requestNumber + 1).ConfigureAwait(false);
             }
         }
         catch (HttpHeaderLimitException)
@@ -561,6 +575,7 @@ public sealed partial class CouchCoopBrowserServer(
         }
         finally
         {
+            HttpResponseWriter.CurrentConnection.Value = previousPolicy;
             requestRead?.Dispose();
         }
     }

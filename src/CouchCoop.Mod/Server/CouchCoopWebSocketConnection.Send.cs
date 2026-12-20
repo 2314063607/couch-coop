@@ -106,16 +106,18 @@ public sealed partial class CouchCoopWebSocketConnection
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     deadline.CancelAfter(HttpResponseWriter.NetworkWriteTimeout);
-                    await socket.SendAsync(bytes, WebSocketMessageType.Text, WebSocketMessageFlags.EndOfMessage, deadline.Token).ConfigureAwait(false);
+                    var flags = WebSocketCompression.FlagsForFrame(isFirstFragment: true, isEndOfMessage: true, byteCount: 0);
+                    await socket.SendAsync(bytes, WebSocketMessageType.Text, flags, deadline.Token).ConfigureAwait(false);
                 }
                 else
                 {
                     for (var offset = 0; offset < bytes.Length; offset += fragmentBytes)
                     {
                         var count = Math.Min(fragmentBytes, bytes.Length - offset);
-                        var flags = offset + count == bytes.Length
-                            ? WebSocketMessageFlags.EndOfMessage
-                            : WebSocketMessageFlags.None;
+                        var flags = WebSocketCompression.FlagsForFrame(
+                            isFirstFragment: offset == 0,
+                            isEndOfMessage: offset + count == bytes.Length,
+                            byteCount: count);
                         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         deadline.CancelAfter(HttpResponseWriter.NetworkWriteTimeout);
                         await socket.SendAsync(bytes.AsMemory(offset, count), WebSocketMessageType.Text, flags, deadline.Token).ConfigureAwait(false);

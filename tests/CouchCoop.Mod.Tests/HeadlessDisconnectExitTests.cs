@@ -18,6 +18,7 @@ internal static class HeadlessDisconnectExitTests
 {
     public static async Task RunAsync()
     {
+        StandbyTruthTableAndReturnGate();
         PatchTargetsResolve();
         NetworkErrorPopupOverloadIsResolvedByParameterType();
         await ArmsTheForceExitBackstopBeforeNotifyAndQuit();
@@ -45,7 +46,43 @@ internal static class HeadlessDisconnectExitTests
         await AGenericSecondReasonNeverDisplacesASpecificOne();
         await RefinementHappensAtMostOnceAndNeverThrows();
         ContinuityCarriesARejoinRequestedBeforeStandby();
-        Console.WriteLine("HeadlessDisconnectExitTests: 27 passed.");
+        Console.WriteLine("HeadlessDisconnectExitTests: 28 passed.");
+    }
+
+    private static void StandbyTruthTableAndReturnGate()
+    {
+        foreach (var reason in Enum.GetValues<NetError>())
+        foreach (var self in new[] { false, true })
+        {
+            var expected = reason == NetError.QuitGameOver || reason == NetError.HostAbandoned
+                || (reason == NetError.Quit && !self);
+            Assert(HeadlessGameContinuity.ShouldEnterStandby(reason, self) == expected,
+                $"standby truth table: {reason}, self={self}");
+        }
+        HeadlessGameContinuity.ResetForTests();
+        try
+        {
+            HeadlessGameContinuity.EnterStandby();
+            Assert(HeadlessGameContinuity.TryScheduleReturn(), "first return owns the gate");
+            Assert(!HeadlessGameContinuity.TryScheduleReturn(), "duplicate return is suppressed");
+
+            var returns = 0;
+            var reloads = 0;
+            HeadlessGameContinuity.ExecuteStandbyMenuTransition(hasMainMenu: false, () => returns++, () => reloads++);
+            Assert(returns == 1 && reloads == 0, "in-run disconnect returns to main menu");
+            HeadlessGameContinuity.ExecuteStandbyMenuTransition(hasMainMenu: true, () => returns++, () => reloads++);
+            Assert(returns == 1 && reloads == 0, "lobby disconnect on main menu stays parked without pending rejoin");
+
+            HeadlessGameContinuity.ResetForTests();
+            HeadlessGameContinuity.RequestRejoin(1);
+            HeadlessGameContinuity.EnterStandby();
+            HeadlessGameContinuity.ExecuteStandbyMenuTransition(hasMainMenu: true, () => returns++, () => reloads++);
+            Assert(returns == 1 && reloads == 1, "lobby disconnect with early rejoin reloads main menu to auto-join");
+
+            HeadlessGameContinuity.NoteRejoinStarted();
+            Assert(HeadlessGameContinuity.TryScheduleReturn(), "rejoin resets return gate");
+        }
+        finally { HeadlessGameContinuity.ResetForTests(); }
     }
 
     private static void ContinuityCarriesARejoinRequestedBeforeStandby()

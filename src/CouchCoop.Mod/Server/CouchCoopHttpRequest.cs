@@ -30,6 +30,8 @@ public sealed class CouchCoopHttpRequest
 
     public string Method { get; }
 
+    public string Version { get; private set; } = string.Empty;
+
     public string Target { get; }
 
     public string RawPath { get; }
@@ -217,6 +219,7 @@ public sealed class CouchCoopHttpRequest
         var path = string.IsNullOrEmpty(rawPath) ? "/" : Uri.UnescapeDataString(rawPath);
 
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var duplicateFraming = false;
         foreach (var line in lines.Skip(1))
         {
             if (string.IsNullOrEmpty(line))
@@ -230,10 +233,13 @@ public sealed class CouchCoopHttpRequest
                 continue;
             }
 
-            headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+            var name = line[..colon].Trim();
+            if (headers.ContainsKey(name)) duplicateFraming = true;
+            headers[name] = line[(colon + 1)..].Trim();
         }
 
-        return new CouchCoopHttpRequest(method, target, rawPath, path, query, headers);
+        return new CouchCoopHttpRequest(method, target, rawPath, path, query, headers)
+        { Version = requestParts.Length == 3 && !duplicateFraming ? requestParts[2] : string.Empty };
     }
 
     private static IReadOnlyDictionary<string, string> ParseQuery(string query)

@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using CouchCoop.Mod.Custom;
 using CouchCoop.Mod.Protocol;
 using Spirectl.Sts2.Core.SceneInspection;
 
@@ -26,10 +27,11 @@ public sealed partial class CouchCoopWebSocketConnection
             _sceneCoalescer.Fold(delta);
             _scenePending = true;
 
-            // Self-heal: if a render-ack was lost, re-grant credit after the timeout so the stream can't stall.
-            if (_sceneCredits == 0 && Environment.TickCount64 - _lastSceneSendMs > SceneAckTimeoutMs)
+            // Self-heal: if a render-ack was lost, grant one probe credit after the timeout. A real ack can then
+            // restore the window gradually without filling a congested TCP queue with an immediate burst.
+            if (SceneStreamFlowPolicy.AckTimedOut(_sceneCredits, Environment.TickCount64 - _lastSceneSendMs))
             {
-                _sceneCredits = MaxSceneCredits;
+                _sceneCredits = SceneStreamFlowPolicy.GrantTimeoutProbe(_sceneCredits);
             }
 
             if (!_sceneReady || _scenePumpRunning || _sceneCredits == 0)
@@ -121,7 +123,7 @@ public sealed partial class CouchCoopWebSocketConnection
             _sceneCoalescer.Reset();
             _scenePending = false;
             // A gate-off mid-flight can strand the send window; re-grant it so the re-enabled stream
-            // isn't stalled until the 500ms self-heal.
+            // isn't stalled until the self-heal timeout.
             _sceneCredits = MaxSceneCredits;
             _sceneReady = false;
             _streamAccessGeneration = generation;
@@ -229,7 +231,7 @@ public sealed partial class CouchCoopWebSocketConnection
         var startPump = false;
         lock (_sceneLock)
         {
-            _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+            _sceneCredits = SceneStreamFlowPolicy.GrantCreditAfterAck(_sceneCredits);
             if (_sceneReady && _scenePending && !_scenePumpRunning)
             {
                 _scenePumpRunning = true;
@@ -277,10 +279,10 @@ public sealed partial class CouchCoopWebSocketConnection
                         (oldOrder, newOrder) => _getSceneObserver() is { } observer
                             ? observer.BuildStructureIndexes(oldOrder, newOrder)
                             : (EmptyStructureIndex, EmptyStructureIndex));
+                    _sceneCredits = SceneStreamFlowPolicy.SpendCredit(_sceneCredits, toSend is not null);
                     if (toSend is not null)
                     {
                         // Consume one slot until the client acknowledges a rendered frame.
-                        _sceneCredits--;
                         creditSpent = true;
                         _lastSceneSendMs = Environment.TickCount64;
                     }
@@ -322,7 +324,7 @@ public sealed partial class CouchCoopWebSocketConnection
                         if (result.Bytes is null)
                         {
                             // Nothing went on the wire, so no ack will come back for it: restore the credit.
-                            _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                            _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
                             creditSpent = false;
                             if (!foldedMeanwhile && !reseed)
                             {
@@ -349,7 +351,7 @@ public sealed partial class CouchCoopWebSocketConnection
                 {
                     if (AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
                     {
-                        if (!sent) _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                        if (!sent) _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
                         creditSpent = false;
                         _sceneDrainFaults = 0;
                     }
@@ -362,14 +364,14 @@ public sealed partial class CouchCoopWebSocketConnection
             lock (_sceneLock)
             {
                 if (creditSpent && AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
-                    _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                    _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
                 _scenePumpRunning = false;
             }
         }
         catch (Exception exception)
         {
             // Anything else is a bug in resolving or sending a frame, not the socket going away, and it used to end
-            // the pump silently with the credit spent — the stream then stayed dark until the 500 ms self-heal AND
+            // the pump silently with the credit spent — the stream then stayed dark until the self-heal timeout AND
             // a later delta happened to coincide. Say so, give the credit back, and re-seed the client with a
             // keyframe (the failed frame's ids are already out of the coalescer). Re-kick at once only for the first
             // failure in a row; a repeat waits for the next delta, so a fault that recurs cannot spin this loop.
@@ -381,7 +383,7 @@ public sealed partial class CouchCoopWebSocketConnection
                 _scenePumpRunning = false;
                 if (AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
                 {
-                    if (creditSpent) _sceneCredits = Math.Min(_sceneCredits + 1, MaxSceneCredits);
+                    if (creditSpent) _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
                     _sceneCoalescer.RequestKeyframe();
                     _scenePending = true;
                     if (_sceneReady && _sceneDrainFaults++ == 0)

@@ -1,0 +1,74 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import CacheDownloadPanel from "./CacheDownloadPanel.vue";
+
+const mocks = vi.hoisted(() => ({
+  cacheStats: vi.fn(),
+  cachePersistenceState: vi.fn(),
+  requestCachePersistence: vi.fn(),
+  clearAssetCache: vi.fn(),
+  loadCatalog: vi.fn(),
+  precache: vi.fn()
+}));
+
+vi.mock("./assetCache", () => ({
+  cacheStats: mocks.cacheStats,
+  cachePersistenceState: mocks.cachePersistenceState,
+  requestCachePersistence: mocks.requestCachePersistence,
+  clearAssetCache: mocks.clearAssetCache
+}));
+vi.mock("./precache", () => ({ loadCatalog: mocks.loadCatalog, precache: mocks.precache }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.cacheStats.mockResolvedValue({ bytes: 10 * 1048576, count: 2 });
+  mocks.cachePersistenceState.mockResolvedValue("persistent");
+  mocks.requestCachePersistence.mockResolvedValue("persistent");
+  mocks.clearAssetCache.mockResolvedValue(undefined);
+  mocks.loadCatalog.mockResolvedValue({ scope: "host-cached-stream-resources",
+    items: [{ url: "/custom/cache/stream/a", key: "sha256/a", bytes: 4 }], totalBytes: 4 });
+  mocks.precache.mockResolvedValue(undefined);
+});
+
+describe("CacheDownloadPanel", () => {
+  it("shows the current cache size and persistence protection", async () => {
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 2 GiB");
+    expect(wrapper.get('[data-testid="cache-persistence"]').text()).toContain("已启用持久存储保护");
+    expect(wrapper.get('[data-testid="clear-cache"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("requests persistent storage when a predownload starts", async () => {
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    const button = wrapper.findAll("button").find(value => value.text() === "预下载新渲染器资源");
+    await button!.trigger("click");
+    await flushPromises();
+    expect(mocks.requestCachePersistence).toHaveBeenCalledOnce();
+    expect(mocks.loadCatalog).toHaveBeenCalledOnce();
+    expect(mocks.precache).toHaveBeenCalledOnce();
+  });
+
+  it("requires confirmation and supports cancelling before clearing the cache", async () => {
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    await wrapper.get('[data-testid="clear-cache"]').trigger("click");
+    expect(wrapper.get('[role="alertdialog"]').text()).toContain("主机缓存、Mod 和存档不受影响");
+    expect(mocks.clearAssetCache).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="cancel-clear"]').trigger("click");
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    expect(mocks.clearAssetCache).not.toHaveBeenCalled();
+  });
+
+  it("clears only after the explicit confirmation and reports the empty cache", async () => {
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    await wrapper.get('[data-testid="clear-cache"]').trigger("click");
+    await wrapper.get('[data-testid="confirm-clear"]').trigger("click");
+    await flushPromises();
+    expect(mocks.clearAssetCache).toHaveBeenCalledOnce();
+    expect(wrapper.text()).toContain("网页缓存 0.0 MiB / 2 GiB");
+    expect(wrapper.get('[role="status"]').text()).toContain("网页资源缓存已清空");
+  });
+});

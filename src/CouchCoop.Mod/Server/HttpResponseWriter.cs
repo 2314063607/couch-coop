@@ -7,6 +7,14 @@ namespace CouchCoop.Mod.Server;
 
 internal static class HttpResponseWriter
 {
+    internal sealed class ConnectionPolicy
+    {
+        public bool Eligible;
+        public bool Head;
+        public bool Reusable;
+    }
+    internal static readonly AsyncLocal<ConnectionPolicy?> CurrentConnection = new();
+
     public static Task WriteAudioAsync(Stream stream, byte[] wav, CancellationToken cancellationToken = default)
         => WriteBytesAsync(stream, 200, "OK", wav, "audio/wav",
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -107,6 +115,7 @@ internal static class HttpResponseWriter
         }
 
         await WriteRawAsync(stream, 200, "OK", responseHeaders, body: null, cancellationToken).ConfigureAwait(false);
+        if (CurrentConnection.Value?.Head == true) return;
         var buffer = new byte[64 * 1024];
         int read;
         while ((read = await file.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
@@ -211,6 +220,12 @@ internal static class HttpResponseWriter
         byte[]? body = null,
         CancellationToken cancellationToken = default)
     {
+        var policy = CurrentConnection.Value;
+        if (policy is not null)
+        {
+            policy.Reusable = policy.Eligible && statusCode is >= 200 and < 300
+                && headers.ContainsKey("Content-Length") && !headers.ContainsKey("Transfer-Encoding");
+        }
         var builder = new StringBuilder();
         builder.Append("HTTP/1.1 ").Append(statusCode).Append(' ').Append(reason).Append("\r\n");
         // Applied HERE — the single funnel every HTTP response passes through — rather than at ~20 call
@@ -223,12 +238,18 @@ internal static class HttpResponseWriter
 
         foreach (var (key, value) in headers)
         {
+            if (policy is not null && key.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
             builder.Append(key).Append(": ").Append(value).Append("\r\n");
         }
 
+        if (policy is not null)
+        {
+            builder.Append("Connection: ").Append(policy.Reusable ? "keep-alive" : "close").Append("\r\n");
+            if (policy.Reusable) builder.Append("Keep-Alive: timeout=10, max=64\r\n");
+        }
         builder.Append("\r\n");
         await WriteWithDeadlineAsync(stream, Encoding.ASCII.GetBytes(builder.ToString()), cancellationToken).ConfigureAwait(false);
-        if (body is { Length: > 0 })
+        if (body is { Length: > 0 } && policy?.Head != true)
         {
             for (var offset = 0; offset < body.Length; offset += 64 * 1024)
             {

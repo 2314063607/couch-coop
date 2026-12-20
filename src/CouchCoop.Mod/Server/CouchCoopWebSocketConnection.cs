@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Channels;
 using CouchCoop.Mod.Connections;
 using CouchCoop.Mod.Contracts;
+using CouchCoop.Mod.Custom;
 using CouchCoop.Mod.Protocol;
 using CouchCoop.Mod.Runtime;
 using CouchCoop.Mod.Session;
@@ -89,14 +90,12 @@ public sealed partial class CouchCoopWebSocketConnection
     // APPLICATION-LEVEL FLOW CONTROL (the fix for the unbounded-lag runaway on a slow client): send the next
     // coalesced scene delta ONLY when the client has acked rendering the previous one. On localhost the kernel
     // accepts sends far faster than a weak client can parse+render them, so without this the client buffers an
-    // ever-growing backlog (RTT climbing to many seconds). With it, exactly ONE delta is in flight; while the
-    // client renders, new deltas COALESCE, so the next send is the latest — the stream self-paces to the
-    // client's real frame rate, always showing newest state, never backing up. Starts granted (one free send);
-    // a self-heal timeout (driven by incoming deltas) re-grants if an ack is ever lost so a client can't stall.
-    private const int MaxSceneCredits = 2;
+    // ever-growing backlog (RTT climbing to many seconds). With it, in-flight work is bounded; while the client
+    // renders, new deltas COALESCE, so the next send is the latest. A lost ack is recovered after 1.5 seconds with
+    // one probe credit; real acks then grant credits again up to the cap.
+    private const int MaxSceneCredits = SceneStreamFlowPolicy.MaxSceneCredits;
     private int _sceneCredits = MaxSceneCredits;
     private long _lastSceneSendMs;
-    private const long SceneAckTimeoutMs = 500;
     // Consecutive unexpected (non-transport) drain failures since the last successful send. Only the first one
     // re-kicks the pump immediately; see DrainSceneAsync. Guarded by `_sceneLock`.
     private int _sceneDrainFaults;

@@ -1,0 +1,177 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const cache = vi.hoisted(() => ({
+  readAsset: vi.fn(),
+  writeAsset: vi.fn()
+}));
+
+vi.mock("./assetCache", async importOriginal => {
+  const actual = await importOriginal<typeof import("./assetCache")>();
+  return { ...actual, readAsset: cache.readAsset, writeAsset: cache.writeAsset };
+});
+
+import {
+  installNetwork,
+  NETWORK_RETRY_BASE_DELAY_MS
+} from "./network";
+
+class FakeWebSocket extends EventTarget {
+  static OPEN = 1;
+  extensions = "";
+  constructor(_url: string | URL, _protocols?: string | string[]) { super(); }
+  send(_data: string | Blob | BufferSource): void {}
+  close(): void {}
+}
+
+const originalFetch = globalThis.fetch;
+const originalWebSocket = globalThis.WebSocket;
+const hash = "a".repeat(64);
+let nativeFetch: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  cache.readAsset.mockReset().mockResolvedValue(undefined);
+  cache.writeAsset.mockReset().mockResolvedValue(undefined);
+  nativeFetch = vi.fn();
+  globalThis.fetch = nativeFetch as unknown as typeof fetch;
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  installNetwork(vi.fn());
+});
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  globalThis.WebSocket = originalWebSocket;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("resource request single-flight", () => {
+  it("shares one network fetch for the same asset key and returns independent response bodies", async () => {
+    let resolveFetch!: (response: Response) => void;
+    nativeFetch.mockImplementation(() => new Promise<Response>(resolve => { resolveFetch = resolve; }));
+
+    const first = fetch(`http://host/resources/sha256/${hash}`);
+    const second = fetch(`http://host/render-stream/seat/resources/sha256/${hash}`);
+    await vi.waitFor(() => expect(nativeFetch).toHaveBeenCalledTimes(1));
+    resolveFetch(new Response("asset", { status: 200, headers: { "Content-Type": "image/png" } }));
+    const responses = await Promise.all([first, second]);
+
+    expect(responses[0]).not.toBe(responses[1]);
+    expect(await Promise.all(responses.map(response => response.text()))).toEqual(["asset", "asset"]);
+    expect(responses[0].headers.get("Content-Type")).toBe("image/png");
+    await vi.waitFor(() => expect(cache.writeAsset).toHaveBeenCalledTimes(1));
+    expect(cache.writeAsset).toHaveBeenCalledWith(`sha256/${hash}`, expect.objectContaining({ bytes: expect.any(ArrayBuffer) }));
+  });
+
+  it("aborts only the caller that cancelled and keeps the shared request alive for another waiter", async () => {
+    let resolveFetch!: (response: Response) => void;
+    let sharedSignal: AbortSignal | undefined;
+    nativeFetch.mockImplementation((request: Request) => {
+      sharedSignal = request.signal;
+      return new Promise<Response>(resolve => { resolveFetch = resolve; });
+    });
+    const controller = new AbortController();
+
+    const cancelled = fetch(`http://host/resources/sha256/${hash}`, { signal: controller.signal });
+    const live = fetch(`http://host/render-stream/seat/resources/sha256/${hash}`);
+    await vi.waitFor(() => expect(nativeFetch).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    expect(sharedSignal?.aborted).toBe(false);
+
+    resolveFetch(new Response("still live"));
+    expect(await (await live).text()).toBe("still live");
+  });
+
+  it("shares jittered retries for a transient network failure", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let rejectFirst!: (reason: unknown) => void;
+    let resolveSecond!: (response: Response) => void;
+    nativeFetch
+      .mockImplementationOnce(() => new Promise<Response>((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveSecond = resolve; }));
+
+    const first = fetch(`http://host/resources/sha256/${hash}`);
+    const second = fetch(`http://host/render-stream/seat/resources/sha256/${hash}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+
+    rejectFirst(new TypeError("network dropped"));
+    await vi.advanceTimersByTimeAsync(0);
+    const minimumDelay = NETWORK_RETRY_BASE_DELAY_MS / 2;
+    await vi.advanceTimersByTimeAsync(minimumDelay - 1);
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(nativeFetch).toHaveBeenCalledTimes(2);
+
+    resolveSecond(new Response("recovered", { headers: { "Content-Type": "image/png" } }));
+    const responses = await Promise.all([first, second]);
+    expect(await Promise.all(responses.map(response => response.text()))).toEqual(["recovered", "recovered"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.writeAsset).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([502, 503, 504])("retries a transient %i response twice", async status => {
+    vi.useFakeTimers();
+    nativeFetch
+      .mockResolvedValueOnce(new Response("busy", { status }))
+      .mockResolvedValueOnce(new Response("busy", { status }))
+      .mockResolvedValueOnce(new Response("recovered", { status: 200 }));
+
+    const response = fetch(`http://host/resources/sha256/${hash}`);
+    await vi.runAllTimersAsync();
+    expect((await response).status).toBe(200);
+    expect(nativeFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops after two retries and returns the final transient status", async () => {
+    vi.useFakeTimers();
+    nativeFetch.mockImplementation(async () => new Response("busy", { status: 503 }));
+
+    const response = fetch(`http://host/resources/sha256/${hash}`);
+    await vi.runAllTimersAsync();
+    expect((await response).status).toBe(503);
+    expect(nativeFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry an AbortError", async () => {
+    nativeFetch.mockRejectedValueOnce(new DOMException("request aborted", "AbortError"));
+
+    await expect(fetch(`http://host/resources/sha256/${hash}`)).rejects.toMatchObject({ name: "AbortError" });
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a pending retry immediately", async () => {
+    vi.useFakeTimers();
+    nativeFetch.mockRejectedValueOnce(new TypeError("network dropped"));
+    const controller = new AbortController();
+
+    const request = fetch(`http://host/resources/sha256/${hash}`, { signal: controller.signal });
+    const rejection = expect(request).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+
+    controller.abort();
+    await rejection;
+    await vi.runAllTimersAsync();
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects after the initial attempt and two retries, then lets a later caller try again", async () => {
+    vi.useFakeTimers();
+    nativeFetch
+      .mockRejectedValueOnce(new TypeError("drop 1"))
+      .mockRejectedValueOnce(new TypeError("drop 2"))
+      .mockRejectedValueOnce(new TypeError("drop 3"))
+      .mockResolvedValueOnce(new Response("recovered"));
+
+    const failed = fetch(`http://host/resources/sha256/${hash}`);
+    const rejection = expect(failed).rejects.toThrow("drop 3");
+    await vi.runAllTimersAsync();
+    await rejection;
+    expect(nativeFetch).toHaveBeenCalledTimes(3);
+
+    expect(await (await fetch(`http://host/resources/sha256/${hash}`)).text()).toBe("recovered");
+    expect(nativeFetch).toHaveBeenCalledTimes(4);
+  });
+});

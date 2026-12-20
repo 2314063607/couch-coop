@@ -34,6 +34,24 @@ internal static class NetTransportPatchTargetsTests
         JoinHostParsing();
         SeatSpawnGateFailsOpen();
         SavedRunHostIdentityResolutionAndLifetime();
+        FallbackHostIdentityResolution();
+    }
+
+    private static void FallbackHostIdentityResolution()
+    {
+        const ulong steamHost = 76561198000000123UL;
+        Assert(CouchCoopHostTransport.ResolveFallbackHostNetId(steamHost, steamHost + 1) == steamHost,
+            "a valid saved host identity takes precedence over the current Steam identity");
+        Assert(CouchCoopHostTransport.ResolveFallbackHostNetId(steamHost, 0) == steamHost,
+            "a valid saved host survives an unavailable Steam identity");
+        foreach (ulong? savedId in new ulong?[] { null, 0UL, 1UL })
+        {
+            Assert(CouchCoopHostTransport.ResolveFallbackHostNetId(savedId, steamHost) == steamHost,
+                "a new run or invalid saved identity preserves the valid local Steam identity");
+            foreach (var steamId in new[] { 0UL, 1UL })
+                Assert(CouchCoopHostTransport.ResolveFallbackHostNetId(savedId, steamId) is null,
+                    "unavailable identities retain the native ENet host id 1");
+        }
     }
 
     private static void DualHostDisconnectSignatureMatchesGame()

@@ -27,6 +27,7 @@
     "@types/node": "^25.6.1",
     "@vitejs/plugin-vue": "^6.0.6",
     "@vue/test-utils": "^2.4.10",
+    "fake-indexeddb": "^6.2.4",
     "jsdom": "^29.1.1",
     "tsx": "4.22.3",
     "typescript": "^6.0.3",
