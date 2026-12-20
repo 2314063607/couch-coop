@@ -80,7 +80,7 @@ public sealed partial class CouchCoopWebSocketConnection
         await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (handTargets is not null && !handTargets.IsAllowed()) return;
+            if (handTargets is not null && !handTargets.IsAllowed()) return false;
             var watchEpoch = sceneWatchEpoch ?? -1;
             if (sceneGeneration is { } generation)
             {

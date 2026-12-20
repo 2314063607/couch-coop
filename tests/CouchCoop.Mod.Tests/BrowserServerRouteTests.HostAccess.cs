@@ -170,9 +170,10 @@ internal sealed partial class BrowserServerRouteTests
             try
             {
                 runtime.PushSceneDelta(BuildSampleSceneDelta("old-generation", 333, true, ["old-generation"]));
-                var creditField = typeof(CouchCoopWebSocketConnection).GetField("_sceneCredit",
+                var creditField = typeof(CouchCoopWebSocketConnection).GetField("_sceneCredits",
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-                Expect(await WaitForAsync(() => !(bool)creditField.GetValue(connection)!), "scene resolved while socket send is blocked");
+                Expect(await WaitForAsync(() => (int)creditField.GetValue(connection)! < 2),
+                    "scene send spent one of its two credits while socket send is blocked");
                 access.Set(false);
                 access.Set(true);
             }

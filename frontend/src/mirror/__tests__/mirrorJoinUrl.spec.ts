@@ -37,7 +37,13 @@ class MockWebSocket extends EventTarget {
   }
 
   send(data: string) {
-    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+    const message = JSON.parse(data) as Record<string, unknown>;
+    this.sent.push(message);
+    // Mirror the live server's ping handling so the client's idle watchdog does not tear down a healthy
+    // fake connection while a long join timeout is being advanced with fake timers.
+    if (message.type === "ping") queueMicrotask(() => {
+      if (this.readyState === MockWebSocket.OPEN) this.emit({ type: "pong", t0: message.t0 });
+    });
   }
 
   close() {
