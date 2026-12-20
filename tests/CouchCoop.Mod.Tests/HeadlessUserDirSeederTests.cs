@@ -9,6 +9,7 @@ internal static class HeadlessUserDirSeederTests
         LinuxPolicyUsesXdgDataHome();
         WindowsPolicyUsesAppData();
         SeedingOverwritesProfileFilesFromTheHost();
+        ModConfigFrameworkSettingsAreSeededAndRefreshed();
         SeedingPreservesLogsAndSeedsRunHistoryOnce();
         RunSavesAreNeitherSeededNorLeftBehind();
         SharedCachesAreLinkedPerLeafWithoutAnAncestorCycle();
@@ -134,6 +135,53 @@ internal static class HeadlessUserDirSeederTests
             "spirectl backup files are skipped");
         Assert(!File.Exists(Path.Combine(slotUserDir, "steam", "123", "settings.save.VAL.corrupt")),
             "quarantined *.VAL.corrupt files are skipped");
+    }
+
+    // ModConfig (capitalized) is the configuration framework used by SpeedX and other mods. It is separate from
+    // the game's lowercase mod_configs tree and must follow the host just like the game's own settings do.
+    private static void ModConfigFrameworkSettingsAreSeededAndRefreshed()
+    {
+        using var root = new TempDir();
+        var xdg = Path.Combine(root.Path, "xdg");
+        var hostUserDir = Path.Combine(xdg, "SlayTheSpire2");
+        var slotUserDir = SlotUserDir(xdg, 9);
+        var configName = "sts2.piyixiajiuhenfen.speedx.json";
+
+        Directory.CreateDirectory(Path.Combine(hostUserDir, "ModConfig"));
+        File.WriteAllText(
+            Path.Combine(hostUserDir, "ModConfig", configName),
+            "{\"autoEndTurn\":false,\"speedMultiplier\":5}");
+        Directory.CreateDirectory(Path.Combine(slotUserDir, "ModConfig"));
+        File.WriteAllText(
+            Path.Combine(slotUserDir, "ModConfig", configName),
+            "{\"autoEndTurn\":true,\"speedMultiplier\":9}");
+
+        var first = HeadlessUserDirSeeder.Prepare(
+            9,
+            HeadlessUserDirPlatform.Linux,
+            Env(("XDG_DATA_HOME", xdg)),
+            _ => Path.Combine(root.Path, "home"));
+
+        Assert(first is not null, "ModConfig seed prepare succeeds");
+        Assert(
+            File.ReadAllText(Path.Combine(slotUserDir, "ModConfig", configName))
+                == "{\"autoEndTurn\":false,\"speedMultiplier\":5}",
+            "the host's ModConfig file replaces the seat's stale SpeedX settings");
+
+        File.WriteAllText(
+            Path.Combine(hostUserDir, "ModConfig", configName),
+            "{\"autoEndTurn\":false,\"speedMultiplier\":7}");
+        var refreshed = HeadlessUserDirSeeder.Prepare(
+            9,
+            HeadlessUserDirPlatform.Linux,
+            Env(("XDG_DATA_HOME", xdg)),
+            _ => Path.Combine(root.Path, "home"));
+
+        Assert(refreshed is not null, "ModConfig refresh prepare succeeds");
+        Assert(
+            File.ReadAllText(Path.Combine(slotUserDir, "ModConfig", configName))
+                == "{\"autoEndTurn\":false,\"speedMultiplier\":7}",
+            "a host ModConfig change reaches an existing seat on its next spawn");
     }
 
     // logs/ is the entire reason per-slot dirs exist, and run history is bulky + settings-free so it is seeded
