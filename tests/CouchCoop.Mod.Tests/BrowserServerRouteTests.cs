@@ -1147,6 +1147,7 @@ internal sealed partial class BrowserServerRouteTests
     private static async Task AssertWebSocketContractAsync(Uri baseUri)
     {
         const string canonical = "watch=1&staticBg=0&cardFlight=1&handTween=1&trailDrive=0";
+        await AssertWebSocketUpgradePreservesConnectionUpgradeAsync(baseUri, canonical);
         foreach (var query in new[]
                  {
                      "watch=1&staticBg=0&cardFlight=1&handTween=1",

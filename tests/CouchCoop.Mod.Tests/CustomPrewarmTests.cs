@@ -48,6 +48,7 @@ internal static class CustomPrewarmTests
         await RejoinRequestReachesRetainedInstanceAsync();
         await StopsOnlyTheSelectedInstanceAsync();
         await StopsSelectedPrewarmedInstanceAsync();
+        await PrewarmsMultipleInstancesConcurrentlyAsync();
     }
 
     private static async Task RetainsInstancesAcrossGamesAsync()
@@ -168,6 +169,32 @@ internal static class CustomPrewarmTests
             || manager.CountLiveSeatProcesses() != 0 || manager.HasNameClaim("Keep")
             || !await manager.PrewarmNextSeatAsync(name: "Keep"))
             throw new Exception("Stopping one prewarmed instance did not release its exact process and name.");
+        manager.StopAllInstances();
+    }
+
+    private static async Task PrewarmsMultipleInstancesConcurrentlyAsync()
+    {
+        var launches = 0;
+        var readinessCalls = 0;
+        var releaseReadiness = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var manager = new HeadlessClientManager(_ => new Process(9400 + Interlocked.Increment(ref launches)),
+            async (_, token) =>
+            {
+                if (Interlocked.Increment(ref readinessCalls) == 2) releaseReadiness.TrySetResult();
+                await releaseReadiness.Task.WaitAsync(token);
+                return true;
+            }, registerProcessExit: false);
+
+        var first = manager.PrewarmNextSeatAsync(name: "Concurrent A");
+        var second = manager.PrewarmNextSeatAsync(name: "Concurrent B");
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(2));
+
+        if (!first.Result || !second.Result || launches != 2 || manager.PrewarmedCount != 2
+            || manager.CountLiveSeatProcesses() != 2
+            || manager.DescribeLiveInstances().Select(instance => instance.Slot).SequenceEqual([2, 3]) is false)
+        {
+            throw new Exception("Concurrent prewarms did not allocate two independent live seats.");
+        }
         manager.StopAllInstances();
     }
     private sealed class Process(int id) : IHeadlessProcess

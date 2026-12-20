@@ -9,6 +9,7 @@ internal static class CustomCompressionTests
 {
     internal static async Task RunAsync()
     {
+        await UpgradeResponseKeepsConnectionUpgradeAsync();
         if (!WebSocketCompression.Offered("permessage-deflate; client_max_window_bits")
             || WebSocketCompression.Offered(null) || WebSocketCompression.Offered("permessage-deflate; server_max_window_bits=10"))
             throw new Exception("Compression negotiation fallback failed");
@@ -16,6 +17,33 @@ internal static class CustomCompressionTests
         var plain = await RunRelayAsync(false);
         if (compressed >= plain / 2) throw new Exception("Synthetic repetitive scene fixture did not shrink");
         Console.WriteLine($"custom compression passed: synthetic wire compressed={compressed} plain={plain}, reduction={100.0 * (1.0 - (double)compressed / plain):F1}%");
+    }
+
+    private static async Task UpgradeResponseKeepsConnectionUpgradeAsync()
+    {
+        var previous = HttpResponseWriter.CurrentConnection.Value;
+        try
+        {
+            HttpResponseWriter.CurrentConnection.Value = new HttpResponseWriter.ConnectionPolicy();
+            using var stream = new MemoryStream();
+            await HttpResponseWriter.WriteRawAsync(stream, 101, "Switching Protocols",
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Connection"] = "Upgrade",
+                    ["Upgrade"] = "websocket",
+                    ["Sec-WebSocket-Accept"] = "test"
+                });
+            var response = Encoding.ASCII.GetString(stream.ToArray());
+            if (!response.Contains("Connection: Upgrade\r\n", StringComparison.Ordinal)
+                || response.Contains("Connection: close\r\n", StringComparison.Ordinal))
+            {
+                throw new Exception("WebSocket 101 response was rewritten as an ordinary HTTP response");
+            }
+        }
+        finally
+        {
+            HttpResponseWriter.CurrentConnection.Value = previous;
+        }
     }
     internal static async Task RunBrowserFixtureAsync()
     {

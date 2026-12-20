@@ -221,6 +221,40 @@ internal sealed partial class BrowserServerRouteTests
         return new HttpRawResponse(headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty, headers, body);
     }
 
+    private static async Task AssertWebSocketUpgradePreservesConnectionUpgradeAsync(Uri baseUri, string query)
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, baseUri.Port);
+        await using var stream = client.GetStream();
+        var request = Encoding.ASCII.GetBytes(
+            $"GET /ws?{query} HTTP/1.1\r\nHost: 127.0.0.1:{baseUri.Port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+        await stream.WriteAsync(request);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var header = new List<byte>();
+        var next = new byte[1];
+        while (header.Count < 8192)
+        {
+            if (await stream.ReadAsync(next, deadline.Token) == 0) break;
+            header.Add(next[0]);
+            if (header.Count >= 4 && header[^4] == (byte)'\r' && header[^3] == (byte)'\n'
+                && header[^2] == (byte)'\r' && header[^1] == (byte)'\n') break;
+        }
+        var lines = Encoding.ASCII.GetString(header.ToArray()).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines.Skip(1))
+        {
+            var colon = line.IndexOf(':');
+            if (colon > 0) headers[line[..colon]] = line[(colon + 1)..].Trim();
+        }
+        Expect(lines.FirstOrDefault()?.StartsWith("HTTP/1.1 101", StringComparison.Ordinal) == true,
+            "a valid WebSocket request receives 101 Switching Protocols");
+        Expect(headers.GetValueOrDefault("Upgrade") == "websocket"
+               && headers.GetValueOrDefault("Connection") == "Upgrade",
+            "the WebSocket handshake preserves Connection: Upgrade for browser clients");
+        client.Close();
+    }
+
     private static async Task<HttpRawResponse> GetRawAsync(Uri baseUri, string path, string method = "GET")
     {
         using var client = new TcpClient();

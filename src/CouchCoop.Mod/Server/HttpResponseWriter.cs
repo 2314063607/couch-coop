@@ -221,7 +221,10 @@ internal static class HttpResponseWriter
         CancellationToken cancellationToken = default)
     {
         var policy = CurrentConnection.Value;
-        if (policy is not null)
+        // A 101 response is the protocol switch itself. Its Connection header must remain Upgrade: replacing it
+        // with close (the ordinary HTTP keep-alive decision) makes real browsers reject the WebSocket handshake.
+        var upgradeResponse = statusCode == 101;
+        if (policy is not null && !upgradeResponse)
         {
             policy.Reusable = policy.Eligible && statusCode is >= 200 and < 300
                 && headers.ContainsKey("Content-Length") && !headers.ContainsKey("Transfer-Encoding");
@@ -238,11 +241,15 @@ internal static class HttpResponseWriter
 
         foreach (var (key, value) in headers)
         {
-            if (policy is not null && key.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
+            if (policy is not null && !upgradeResponse && key.Equals("Connection", StringComparison.OrdinalIgnoreCase)) continue;
             builder.Append(key).Append(": ").Append(value).Append("\r\n");
         }
 
-        if (policy is not null)
+        if (upgradeResponse)
+        {
+            if (!headers.ContainsKey("Connection")) builder.Append("Connection: Upgrade\r\n");
+        }
+        else if (policy is not null)
         {
             builder.Append("Connection: ").Append(policy.Reusable ? "keep-alive" : "close").Append("\r\n");
             if (policy.Reusable) builder.Append("Keep-Alive: timeout=10, max=64\r\n");
