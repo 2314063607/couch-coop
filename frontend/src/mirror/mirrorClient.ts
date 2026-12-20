@@ -29,6 +29,7 @@ import { emitWarmAckTrace, warmAckTraceEnabled } from "@/mirror/warmAckTrace";
 import { latInput, pageLatProbe, type LatInput } from "@/mirror/latProbe";
 import { wirePhase, wirePhaseFlushTail } from "@/mirror/wirePhaseTrace";
 import { publishAssetVersion } from "@/join/assetVersion";
+import { pruneStaleVersionAssets } from "@/custom/assetCache";
 import { hostWebSocketCtor } from "@/tunnel/hostTunnel";
 import { hostWsUrl } from "@/join/hostBase";
 import { hostUrl } from "@/join/hostBase";
@@ -48,6 +49,8 @@ import {
 
 export type MirrorClientStatus = "connecting" | "connected" | "disconnected";
 export const WAKE_PING_TIMEOUT_MS = 3000;
+export const IDLE_PING_INTERVAL_MS = 15_000;
+export const IDLE_PING_TIMEOUT_MS = 6000;
 let nextWarmTraceClientId = 0;
 
 // Upstream raw-input replay this (controlling) client sends to the host. Pointer input is COORDINATE-ONLY: a
@@ -190,6 +193,19 @@ export interface MirrorSettingsPayload {
 // durable /res/ store for this origin, so what matters is the last value it was told, not which connection told
 // it. Reconnects re-send the same token, and the guard keeps that from being a message per reconnect.
 let lastPublishedAssetCacheToken: string | null = null;
+let lastPrunedIdbAssetToken: string | null = null;
+const idbAssetPrunesInFlight = new Set<string>();
+
+function pruneIdbAssetsForToken(token: string): void {
+  if (token === lastPrunedIdbAssetToken || idbAssetPrunesInFlight.has(token)) return;
+  idbAssetPrunesInFlight.add(token);
+  void pruneStaleVersionAssets(token)
+    .then(() => { lastPrunedIdbAssetToken = token; })
+    .catch(() => {
+      // A real IDB failure is not a completed prune. Leave the token unlocked so a later reconnect can retry.
+    })
+    .finally(() => { idbAssetPrunesInFlight.delete(token); });
+}
 
 /**
  * Hand the host's asset-cache token to the service worker, which drops its durable /res/ store when it moves.
@@ -200,7 +216,9 @@ let lastPublishedAssetCacheToken: string | null = null;
  * frontend rebuild on its own.
  */
 function publishAssetCacheToken(token: string | null): void {
-  if (!token || token === lastPublishedAssetCacheToken) return;
+  if (!token) return;
+  pruneIdbAssetsForToken(token);
+  if (token === lastPublishedAssetCacheToken) return;
   try {
     const controller = navigator.serviceWorker?.controller;
     if (!controller) return;
@@ -477,11 +495,14 @@ export function connectMirrorClient(options: {
   let wakeSequence = 0;
   let wakeToken: number | null = null;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleDeadline: ReturnType<typeof setTimeout> | null = null;
+  let lastInboundAt = 0;
   const wakeDocument = typeof document === "undefined" ? null : document;
   const wakeWindow = typeof window === "undefined" ? null : window;
 
   // A suspended phone may resume with an OPEN socket that never produces close/error. Validate the round trip
-  // once when the page returns or the network comes back; ordinary connected time adds no recurring probe.
+  // once when the page returns or the network comes back; a separate quiet-window probe covers idle connections.
   // Negative echo tokens cannot collide with RTT timestamps or clock-sample tokens.
   function checkConnectionAfterWake(): void {
     if (closed || client.status !== "connected" || wakeDocument?.visibilityState === "hidden") return;
@@ -505,17 +526,88 @@ export function connectMirrorClient(options: {
     wakeToken = null;
   }
 
+  function cancelIdleTimer(): void {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+
+  function cancelIdleProbe(): void {
+    cancelIdleTimer();
+    if (idleDeadline !== null) clearTimeout(idleDeadline);
+    idleDeadline = null;
+  }
+
+  // The connection may be half-open after a transport silently disappears. Arm one delayed ping from the last
+  // inbound frame; any inbound frame proves life and restarts the window. This intentionally uses the existing
+  // ping/pong envelope and closes only when a probe receives nothing before its deadline.
+  function armIdleProbe(): void {
+    if (closed || client.status !== "connected" || wakeDocument?.visibilityState === "hidden") return;
+    cancelIdleTimer();
+    const elapsed = Math.max(0, Date.now() - lastInboundAt);
+    idleTimer = setTimeout(beginIdleProbe, Math.max(0, IDLE_PING_INTERVAL_MS - elapsed));
+  }
+
+  function beginIdleProbe(): void {
+    idleTimer = null;
+    if (closed || client.status !== "connected" || wakeDocument?.visibilityState === "hidden") return;
+    if (socket.readyState !== WebSocketCtor.OPEN) {
+      failIdleConnection();
+      return;
+    }
+    // A wake check already owns an immediate round trip. Let that result settle instead of stacking a second probe.
+    if (wakeTimer !== null) {
+      idleTimer = setTimeout(beginIdleProbe, WAKE_PING_TIMEOUT_MS);
+      return;
+    }
+    const idleToken = --wakeSequence;
+    idleDeadline = setTimeout(() => {
+      idleDeadline = null;
+      failIdleConnection();
+    }, IDLE_PING_TIMEOUT_MS);
+    try {
+      socket.send(JSON.stringify({ type: "ping", t0: idleToken }));
+    } catch {
+      cancelIdleProbe();
+      failIdleConnection();
+    }
+  }
+
+  function recordInbound(): void {
+    lastInboundAt = Date.now();
+    // Any inbound frame (not just the matching pong) settles an idle probe; it proves the socket is still live.
+    cancelIdleProbe();
+    armIdleProbe();
+  }
+
+  function failIdleConnection(): void {
+    finishConnection();
+    try { socket.close(); } catch { /* The app's ordinary reconnect ladder already owns recovery. */ }
+  }
+
+  function pauseConnectionProbes(): void {
+    cancelWakeProbe();
+    cancelIdleProbe();
+  }
+
+  function resumeConnectionChecks(): void {
+    if (wakeDocument?.visibilityState === "hidden") return;
+    lastInboundAt = Date.now();
+    armIdleProbe();
+    checkConnectionAfterWake();
+  }
+
   function onWakeVisibilityChange(): void {
-    if (wakeDocument?.visibilityState === "hidden") cancelWakeProbe();
-    else checkConnectionAfterWake();
+    if (wakeDocument?.visibilityState === "hidden") pauseConnectionProbes();
+    else resumeConnectionChecks();
   }
 
   function stopWakeChecks(): void {
     cancelWakeProbe();
+    cancelIdleProbe();
     wakeDocument?.removeEventListener("visibilitychange", onWakeVisibilityChange);
-    wakeWindow?.removeEventListener("pageshow", checkConnectionAfterWake);
+    wakeWindow?.removeEventListener("pageshow", resumeConnectionChecks);
     wakeWindow?.removeEventListener("online", checkConnectionAfterWake);
-    wakeWindow?.removeEventListener("pagehide", cancelWakeProbe);
+    wakeWindow?.removeEventListener("pagehide", pauseConnectionProbes);
   }
 
   function finishConnection(): void {
@@ -535,9 +627,9 @@ export function connectMirrorClient(options: {
   }
 
   wakeDocument?.addEventListener("visibilitychange", onWakeVisibilityChange);
-  wakeWindow?.addEventListener("pageshow", checkConnectionAfterWake);
+  wakeWindow?.addEventListener("pageshow", resumeConnectionChecks);
   wakeWindow?.addEventListener("online", checkConnectionAfterWake);
-  wakeWindow?.addEventListener("pagehide", cancelWakeProbe);
+  wakeWindow?.addEventListener("pagehide", pauseConnectionProbes);
 
   function recordRtt(bucket: LatencyBucket, mainThread: boolean, rtt: number): void {
     bucket.outstanding = false;
@@ -899,6 +991,8 @@ export function connectMirrorClient(options: {
     lifecycleEvent({ kind: "ws-open", role: diagnosticSocketRole });
     reproRecorder.tapWsLifecycle("open", diagnosticSocketRole);
     client.status = "connected";
+    lastInboundAt = Date.now();
+    armIdleProbe();
     // Flush a gate change made between construction and open (e.g. the first session already told us the host
     // isn't on a multiplayer screen while the socket was still connecting).
     flushWatch();
@@ -933,6 +1027,7 @@ export function connectMirrorClient(options: {
 
   socket.addEventListener("message", (event) => {
     if (closed) return;
+    recordInbound();
     const clockRecvMs = clockSamples?.size ? performance.now() : 0;
     const data = String((event as MessageEvent).data);
     // REPRO RECORDER — the INCOMING tap, deliberately the first statement after the string coercion: ABOVE the

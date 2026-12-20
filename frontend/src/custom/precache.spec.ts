@@ -1,11 +1,28 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./assetCache", () => ({ cacheLimit: 2147483648, cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
   readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
 import { readAsset, writeAsset } from "./assetCache";
-import { loadCatalog, precache } from "./precache";
+import {
+  loadCatalog,
+  precache,
+  PRECACHE_IDLE_TIMEOUT_MS,
+  PRECACHE_REQUEST_TIMEOUT_MS
+} from "./precache";
 describe("bulk resource cache", () => {
   const item = { url: "/custom/cache/res/hash?b=version", key: "key", bytes: 4 };
-  beforeEach(() => { vi.clearAllMocks(); vi.mocked(readAsset).mockResolvedValue(undefined); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(readAsset).mockResolvedValue(undefined);
+    vi.mocked(writeAsset).mockResolvedValue(undefined);
+  });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  function trackCacheWrites(): void {
+    const stored = new Set<string>();
+    vi.mocked(readAsset).mockImplementation(async key => stored.has(key)
+      ? { bytes: new ArrayBuffer(4), type: "application/octet-stream", used: 1 }
+      : undefined);
+    vi.mocked(writeAsset).mockImplementation(async key => { stored.add(key); });
+  }
   it("loads the selected renderer catalog and rejects mixed resource paths", async () => {
     vi.stubGlobal("location", new URL("http://localhost/"));
     const stream = { ...item, url: "/custom/cache/stream/" + "a".repeat(64) };
@@ -25,15 +42,18 @@ describe("bulk resource cache", () => {
   it("skips cached resources on a repeat download", async () => {
     vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
-    await precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
+    const progress = vi.fn();
+    await precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, progress);
     expect(fetcher).not.toHaveBeenCalled();
     expect(writeAsset).not.toHaveBeenCalled();
+    expect(readAsset).toHaveBeenCalledWith("key", { pin: true });
+    expect(progress).toHaveBeenCalledWith(1, 4);
   });
   it("does not call an evicted or failed write a completed pack", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(4))));
     await expect(precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn()))
       .rejects.toThrow("部分缓存未能保留");
-    expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true);
+    expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true, true);
   });
   it("refuses oversized packs before downloading", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
@@ -43,5 +63,127 @@ describe("bulk resource cache", () => {
   it("honors cancellation before downloading", async () => {
     const stop = new AbortController(); stop.abort();
     await expect(precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, stop.signal, vi.fn())).rejects.toThrow();
+  });
+  it("retries transient network failures twice with jittered backoff", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    trackCacheWrites();
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new TypeError("network dropped"))
+      .mockRejectedValueOnce(new TypeError("network dropped"))
+      .mockResolvedValueOnce(new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+
+    const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
+    const completion = expect(run).resolves.toBeUndefined();
+    await vi.runAllTimersAsync();
+    await completion;
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it("times out a stalled response after the idle window and recovers on retry", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    trackCacheWrites();
+    let calls = 0;
+    const fetcher = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => {
+      calls++;
+      if (calls === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      return Promise.resolve(new Response(new Uint8Array(4)));
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
+    const completion = expect(run).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(PRECACHE_IDLE_TIMEOUT_MS);
+    await vi.runAllTimersAsync();
+    await completion;
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("resets the idle timeout whenever a streaming response delivers bytes", async () => {
+    vi.useFakeTimers();
+    trackCacheWrites();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    const fetcher = vi.fn(async () => new Response(stream));
+    vi.stubGlobal("fetch", fetcher);
+
+    const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
+    const completion = expect(run).resolves.toBeUndefined();
+    for (let index = 0; index < 4; index++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      streamController.enqueue(new Uint8Array([index]));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    streamController.close();
+
+    await completion;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("falls back to arrayBuffer with timeout protection when no body reader is available", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    trackCacheWrites();
+    const arrayBuffer = vi.fn(() => new Promise<ArrayBuffer>(() => {}));
+    const fallbackResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer
+    } as unknown as Response;
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(fallbackResponse)
+      .mockResolvedValueOnce(new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+
+    const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
+    const completion = expect(run).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(PRECACHE_REQUEST_TIMEOUT_MS);
+    await vi.runAllTimersAsync();
+    await completion;
+
+    expect(arrayBuffer).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it("downloads uncached resources with bounded concurrency and monotonic progress", async () => {
+    trackCacheWrites();
+    const items = Array.from({ length: 5 }, (_, index) => ({
+      url: `/custom/cache/res/${index}?b=version`,
+      key: `key-${index}`,
+      bytes: 4
+    }));
+    const pending: Array<() => void> = [];
+    let active = 0, maxActive = 0;
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      pending.push(() => {
+        active--;
+        resolve(new Response(new Uint8Array(4)));
+      });
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    const progress = vi.fn();
+
+    const run = precache({ scope: "host-cached-resources", items, totalBytes: 20 }, new AbortController().signal, progress);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(maxActive).toBe(2);
+    for (let completed = 0; completed < items.length; completed++) {
+      await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      pending.shift()!();
+    }
+    await expect(run).resolves.toBeUndefined();
+
+    expect(maxActive).toBe(2);
+    expect(progress).toHaveBeenCalledTimes(6);
+    expect(progress.mock.calls[0]).toEqual([0, 0]);
+    expect(progress.mock.calls.at(-1)).toEqual([5, 20]);
+    for (let index = 1; index < progress.mock.calls.length; index++) {
+      expect(progress.mock.calls[index][0]).toBeGreaterThan(progress.mock.calls[index - 1][0]);
+    }
   });
 });

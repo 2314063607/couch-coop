@@ -1,4 +1,5 @@
 using CouchCoop.Mod.Runtime;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes;
 
 namespace CouchCoop.Mod.Session;
@@ -25,6 +26,20 @@ internal static class HeadlessGameContinuity
     /// <summary>True once the host has asked this seat to reconnect, until the new client starts connecting.</summary>
     internal static bool RejoinRequested => Volatile.Read(ref _rejoinRequested) != 0 && Standby;
 
+    internal static bool ShouldEnterStandby(NetError reason, bool selfInitiated)
+        => reason is NetError.QuitGameOver or NetError.HostAbandoned
+            || (reason == NetError.Quit && !selfInitiated);
+
+    internal static bool TryScheduleReturn() => Interlocked.Exchange(ref _returnScheduled, 1) == 0;
+
+    internal static void ExecuteStandbyMenuTransition(bool hasMainMenu, Action returnToMainMenuAfterRun, Action reloadMainMenu)
+    {
+        if (!hasMainMenu)
+            returnToMainMenuAfterRun();
+        else if (RejoinRequested)
+            reloadMainMenu();
+    }
+
     internal static void EnterStandby()
     {
         // A host request can arrive before the end-of-run disconnect callback. Carry that request through
@@ -36,13 +51,18 @@ internal static class HeadlessGameContinuity
 
     internal static void ScheduleReturnToMainMenu()
     {
-        if (Interlocked.Exchange(ref _returnScheduled, 1) != 0) return;
+        if (!TryScheduleReturn()) return;
         GameMainThread.Invoke(() =>
         {
             GameDeferred.Post(() =>
             {
                 if (NGame.Instance is { } game)
-                    _ = game.ReturnToMainMenuAfterRun();
+                {
+                    ExecuteStandbyMenuTransition(
+                        hasMainMenu: game.MainMenu is not null,
+                        returnToMainMenuAfterRun: () => _ = game.ReturnToMainMenuAfterRun(),
+                        reloadMainMenu: () => game.ReloadMainMenu());
+                }
             });
             return true;
         });

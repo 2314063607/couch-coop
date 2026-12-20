@@ -69,7 +69,7 @@ describe("MirrorJoinPicker", () => {
   it("offers both renderer downloads in the seat picker only", () => {
     const wrapper = mountPicker({ mode: "picker-with-name" });
     const panel = wrapper.get('[data-testid="join-cache-download"]');
-    expect(panel.findAll("button").map(button => button.text())).toEqual(["预下载经典渲染器资源", "预下载新渲染器资源"]);
+    expect(panel.findAll("button").map(button => button.text())).toEqual(["预下载经典渲染器资源", "预下载新渲染器资源", "清空网页资源缓存"]);
     expect(mountPicker({ mode: "title-only" }).find('[data-testid="join-cache-download"]').exists()).toBe(false);
   });
   it("picker-with-name renders BOTH the name form and the player picker", () => {

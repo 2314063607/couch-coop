@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { connectMirrorClient, WAKE_PING_TIMEOUT_MS, type MirrorClient } from "@/mirror/mirrorClient";
+import {
+  connectMirrorClient,
+  IDLE_PING_INTERVAL_MS,
+  IDLE_PING_TIMEOUT_MS,
+  WAKE_PING_TIMEOUT_MS,
+  type MirrorClient
+} from "@/mirror/mirrorClient";
 
 class WakeSocket extends EventTarget {
   static OPEN = 1;
@@ -68,10 +74,10 @@ afterEach(() => {
 });
 
 describe("socket validation when a phone resumes", () => {
-  it("uses one network ping for coalesced wake events, with no steady polling", () => {
+  it("uses one network ping for coalesced wake events inside the idle window", () => {
     const { client, socket } = connect();
     socket.open();
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS - 1);
     expect(socket.sent).toEqual([]);
 
     window.dispatchEvent(new Event("pageshow"));
@@ -79,7 +85,7 @@ describe("socket validation when a phone resumes", () => {
     visibility(true);
     expect(socket.sent).toEqual([{ type: "ping", t0: -1 }]);
     socket.receive({ type: "pong", t0: -1 });
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS - 1);
 
     expect(client.status).toBe("connected");
     expect(socket.sent).toHaveLength(1);
@@ -181,5 +187,52 @@ describe("socket validation when a phone resumes", () => {
     expect(client.latency.gameCount).toBe(0);
     vi.advanceTimersByTime(WAKE_PING_TIMEOUT_MS);
     expect(client.status).toBe("connected");
+  });
+});
+
+describe("idle connection validation", () => {
+  it("sends one idle ping after the quiet window and restarts it on any inbound frame", () => {
+    const { client, socket } = connect();
+    socket.open();
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS - 1);
+    expect(socket.sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(socket.sent).toEqual([{ type: "ping", t0: -1 }]);
+
+    socket.receive({ type: "not-a-pong" });
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS - 1);
+    expect(socket.sent).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(socket.sent.at(-1)).toEqual({ type: "ping", t0: -2 });
+    expect(client.status).toBe("connected");
+  });
+
+  it("closes a half-open connection when the idle ping gets no inbound reply", () => {
+    expect(IDLE_PING_INTERVAL_MS).toBe(15_000);
+    expect(IDLE_PING_TIMEOUT_MS).toBe(6_000);
+    const { client, socket, changed } = connect();
+    socket.open();
+    changed.mockClear();
+    socket.emitClose = false;
+
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS);
+    expect(socket.sent).toEqual([{ type: "ping", t0: -1 }]);
+    vi.advanceTimersByTime(IDLE_PING_TIMEOUT_MS - 1);
+    expect(client.status).toBe("connected");
+    vi.advanceTimersByTime(1);
+
+    expect(client.status).toBe("disconnected");
+    expect(socket.closeCalls).toBe(1);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears idle timers when the client is closed", () => {
+    const { socket } = connect();
+    socket.open();
+    clients.at(-1)!.close();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(IDLE_PING_INTERVAL_MS + IDLE_PING_TIMEOUT_MS);
+    expect(socket.sent).toEqual([]);
   });
 });

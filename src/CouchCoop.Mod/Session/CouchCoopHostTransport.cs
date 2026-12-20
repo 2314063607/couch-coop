@@ -301,14 +301,16 @@ internal static class CouchCoopHostTransport
             // Steam threw rather than reporting an error (uninitialized API, disposed callback token, ...). The
             // fallback exists precisely so a broken Steam never costs the player their couch session.
             Log($"steam host threw ({exception.GetType().Name}: {exception.Message}) — falling back to a couch/LAN-only ENet host.");
-            return StartEnetFallback(service, maxClients, savedRunHostNetId);
+            return StartEnetFallback(service, maxClients,
+                ResolveFallbackHostNetId(savedRunHostNetId, ReadNetId(steamHost)));
         }
 
         if (steamError.HasValue)
         {
             Log($"steam host failed ({steamError.Value}) — falling back to a couch/LAN-only ENet host on port {EnetPort}. "
                 + "Remote Steam friends cannot join this session.");
-            return StartEnetFallback(service, maxClients, savedRunHostNetId);
+            return StartEnetFallback(service, maxClients,
+                ResolveFallbackHostNetId(savedRunHostNetId, ReadNetId(steamHost)));
         }
 
         HostNetId = ReadNetId(steamHost);
@@ -432,6 +434,11 @@ internal static class CouchCoopHostTransport
         Log($"ENet host started on port {EnetPort} hostNetId={HostNetId}.");
         return null;
     }
+
+    // Preserve the local Steam identity for new offline runs as well as resumed runs.
+    internal static ulong? ResolveFallbackHostNetId(ulong? savedRunHostNetId, ulong steamHostNetId)
+        => savedRunHostNetId is > 1 ? savedRunHostNetId
+            : steamHostNetId > 1 ? steamHostNetId : null;
 
     /// <summary>
     /// Returns the saved local host id only when it identifies a current player in the saved run. ENet's native

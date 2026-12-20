@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.WebSockets;
 
 namespace CouchCoop.Mod.Server;
@@ -38,23 +39,41 @@ internal static class WebSocketCompression
         try { await Task.WhenAll(down, up).ConfigureAwait(false); }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException) { }
     }
+    internal const int MinCompressBytes = 128;
+    internal static WebSocketMessageFlags FlagsForFrame(bool isFirstFragment, bool isEndOfMessage, int byteCount)
+    {
+        var flags = isEndOfMessage ? WebSocketMessageFlags.EndOfMessage : WebSocketMessageFlags.None;
+        if (isFirstFragment && isEndOfMessage && byteCount >= 0 && byteCount < MinCompressBytes)
+            flags |= WebSocketMessageFlags.DisableCompression;
+        return flags;
+    }
     private static async Task CopyAsync(WebSocket source, WebSocket destination, CancellationToken token)
     {
-        var buffer = new byte[32768];
-        while (!token.IsCancellationRequested)
+        var buffer = ArrayPool<byte>.Shared.Rent(32768);
+        try
         {
-            var received = await source.ReceiveAsync(buffer.AsMemory(), token).ConfigureAwait(false);
-            if (received.MessageType == WebSocketMessageType.Close)
+            var inMessage = false;
+            while (!token.IsCancellationRequested)
             {
-                if (source.State == WebSocketState.CloseReceived)
-                    await source.CloseOutputAsync(source.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
+                var received = await source.ReceiveAsync(buffer.AsMemory(0, 32768), token).ConfigureAwait(false);
+                if (received.MessageType == WebSocketMessageType.Close)
+                {
+                    if (source.State == WebSocketState.CloseReceived)
+                        await source.CloseOutputAsync(source.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
+                            source.CloseStatusDescription, token).ConfigureAwait(false);
+                    await destination.CloseOutputAsync(source.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
                         source.CloseStatusDescription, token).ConfigureAwait(false);
-                await destination.CloseOutputAsync(source.CloseStatus ?? WebSocketCloseStatus.NormalClosure,
-                    source.CloseStatusDescription, token).ConfigureAwait(false);
-                return;
+                    return;
+                }
+                var flags = FlagsForFrame(!inMessage, received.EndOfMessage, received.Count);
+                inMessage = !received.EndOfMessage;
+                await destination.SendAsync(buffer.AsMemory(0, received.Count), received.MessageType,
+                    flags, token).ConfigureAwait(false);
             }
-            await destination.SendAsync(buffer.AsMemory(0, received.Count), received.MessageType,
-                received.EndOfMessage, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 }

@@ -1,8 +1,104 @@
 import { assetKey, readAsset, writeAsset } from "./assetCache";
 
 export type TrafficDelta = { http?: number; received?: number; sent?: number; saved?: number; hits?: number; compressed?: number };
+export const NETWORK_MAX_RETRIES = 2;
+export const NETWORK_RETRY_BASE_DELAY_MS = 200;
+export const NETWORK_RETRY_MAX_DELAY_MS = 800;
+
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
 export function installNetwork(report: (delta: TrafficDelta) => void): void {
   const originalFetch = globalThis.fetch.bind(globalThis);
+  type SharedRequest = { controller: AbortController; waiters: number; promise: Promise<Response> };
+  const inFlight = new Map<string, SharedRequest>();
+
+  function abortReason(signal: AbortSignal): unknown {
+    return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+  }
+
+  function isAbortError(error: unknown): boolean {
+    return typeof error === "object" && error !== null && "name" in error
+      && (error as { name?: unknown }).name === "AbortError";
+  }
+
+  function retryDelayMs(retry: number): number {
+    const ceiling = Math.min(NETWORK_RETRY_MAX_DELAY_MS, NETWORK_RETRY_BASE_DELAY_MS * 2 ** retry);
+    return Math.round(ceiling * (0.5 + Math.random() * 0.5));
+  }
+
+  function waitForRetry(retry: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, retryDelayMs(retry));
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        reject(abortReason(signal));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function fetchShared(request: Request, controller: AbortController): Promise<Response> {
+    for (let retry = 0; ; retry++) {
+      if (controller.signal.aborted) throw abortReason(controller.signal);
+      let response: Response;
+      try {
+        response = await originalFetch(new Request(request, { signal: controller.signal }));
+      } catch (error) {
+        if (controller.signal.aborted) throw abortReason(controller.signal);
+        if (isAbortError(error) || retry >= NETWORK_MAX_RETRIES) throw error;
+        await waitForRetry(retry, controller.signal);
+        continue;
+      }
+      if (!RETRYABLE_STATUSES.has(response.status) || retry >= NETWORK_MAX_RETRIES) return response;
+      try {
+        void response.body?.cancel().catch(() => {});
+      } catch {
+        // The response is being discarded; releasing its body is best-effort.
+      }
+      await waitForRetry(retry, controller.signal);
+    }
+  }
+
+  function waitForShared(key: string, shared: SharedRequest, signal: AbortSignal): Promise<Response> {
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    shared.waiters += 1;
+    return new Promise((resolve, reject) => {
+      let active = true;
+      const release = () => {
+        if (!active) return false;
+        active = false;
+        signal.removeEventListener("abort", onAbort);
+        shared.waiters -= 1;
+        return true;
+      };
+      const onAbort = () => {
+        if (!release()) return;
+        if (shared.waiters === 0) {
+          if (inFlight.get(key) === shared) inFlight.delete(key);
+          shared.controller.abort(abortReason(signal));
+        }
+        reject(abortReason(signal));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      shared.promise.then(response => {
+        if (!release()) return;
+        try {
+          resolve(response.clone());
+        } catch (error) {
+          reject(error);
+        }
+      }, error => {
+        if (!release()) return;
+        reject(error);
+      });
+    });
+  }
+
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -16,14 +112,27 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
         return new Response(cached.bytes, { headers: { "Content-Type": cached.type } });
       }
     }
-    const response = await originalFetch(request);
-    if (key && response.status === 200) {
-      const copy = response.clone();
-      void copy.arrayBuffer().then(bytes => writeAsset(key, {
-        bytes, type: response.headers.get("Content-Type") ?? "application/octet-stream", used: Date.now()
-      })).catch(() => {});
+    if (!key) return originalFetch(request);
+
+    let shared = inFlight.get(key);
+    if (!shared) {
+      const controller = new AbortController();
+      const entry: SharedRequest = { controller, waiters: 0, promise: Promise.resolve(new Response()) };
+      entry.promise = Promise.resolve().then(() => fetchShared(request, controller)).then(response => {
+        if (response.status === 200) {
+          const copy = response.clone();
+          void copy.arrayBuffer().then(bytes => writeAsset(key, {
+            bytes, type: response.headers.get("Content-Type") ?? "application/octet-stream", used: Date.now()
+          })).catch(() => {});
+        }
+        return response;
+      }).finally(() => {
+        if (inFlight.get(key) === entry) inFlight.delete(key);
+      });
+      inFlight.set(key, entry);
+      shared = entry;
     }
-    return response;
+    return waitForShared(key, shared, request.signal);
   };
   const NativeSocket = globalThis.WebSocket;
   globalThis.WebSocket = class extends NativeSocket {
