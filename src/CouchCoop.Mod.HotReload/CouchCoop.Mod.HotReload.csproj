@@ -44,6 +44,7 @@
     <Compile Include="../CouchCoop.Mod/Protocol/*.cs" Link="Protocol/%(Filename)%(Extension)" />
     <Compile Include="../CouchCoop.Mod/Server/*.cs" Link="Server/%(Filename)%(Extension)" />
     <Compile Include="../CouchCoop.Mod/Custom/StaticCachePolicy.cs" Link="Custom/StaticCachePolicy.cs" />
+    <Compile Include="../CouchCoop.Mod/Custom/StaticResponseCompression.cs" Link="Custom/StaticResponseCompression.cs" />
     <Compile Include="../CouchCoop.Mod/Custom/AssetDownloadCatalog.cs" Link="Custom/AssetDownloadCatalog.cs" />
     <Compile Include="../CouchCoop.Mod/Custom/StreamDownloadCache.cs" Link="Custom/StreamDownloadCache.cs" />
     <Compile Include="../CouchCoop.Mod/Custom/WebSocketCompression.cs" Link="Custom/WebSocketCompression.cs" />

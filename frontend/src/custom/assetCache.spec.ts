@@ -73,6 +73,27 @@ describe("persistent resource keys", () => {
 });
 
 describe("cache retention", () => {
+  it("migrates a version-2 cache and reports its totals", async () => {
+    const factory = new IDBFactory();
+    vi.stubGlobal("indexedDB", factory);
+    vi.resetModules();
+    const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open("couchcoop-assets", 2);
+      request.onupgradeneeded = () => {
+        const assets = request.result.createObjectStore("assets");
+        const sizes = request.result.createObjectStore("sizes");
+        assets.put({ bytes: new Uint8Array(4).buffer, type: "x", used: 1 }, "legacy-key");
+        sizes.put({ size: 4, used: 1, pinned: false }, "legacy-key");
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    legacy.close();
+    cache = await import("./assetCache");
+    expect(await cache.cacheStats()).toEqual({ bytes: 4, count: 1 });
+    expect(await cache.readAsset("legacy-key")).toBeDefined();
+  });
+
   it("refreshes recency on a cache hit so a read resource is not treated as oldest", async () => {
     await cache.writeAsset("old", resource(6, 1), false, false, 12);
     await cache.writeAsset("keep", resource(6, 2), false, false, 12);
@@ -158,7 +179,7 @@ describe("version pruning", () => {
   it("rejects an IndexedDB open failure and recovers on retry", async () => {
     const factory = new IDBFactory();
     vi.stubGlobal("indexedDB", factory);
-    const newer = await openAtVersion(factory, 3);
+    const newer = await openAtVersion(factory, 4);
     newer.close();
 
     await expect(cache.pruneStaleVersionAssets("v2")).rejects.toMatchObject({ name: "VersionError" });

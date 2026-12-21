@@ -50,6 +50,23 @@ describe("CacheDownloadPanel", () => {
     expect(mocks.precache).toHaveBeenCalledOnce();
   });
 
+  it("reports a partial predownload when the catalog exceeds the cache limit", async () => {
+    mocks.loadCatalog.mockResolvedValue({ scope: "host-cached-stream-resources",
+      items: [{ url: "/custom/cache/stream/a", key: "sha256/a", bytes: 2_000_000_000 },
+        { url: "/custom/cache/stream/b", key: "sha256/b", bytes: 1_000_000_000 }], totalBytes: 3_000_000_000 });
+    mocks.precache.mockImplementation(async (_catalog, _signal, _progress, options) => {
+      const plan = { items: 1, bytes: 2_000_000_000, totalItems: 2, totalBytes: 3_000_000_000, partial: true };
+      options?.onPlan?.(plan);
+      return plan;
+    });
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    const button = wrapper.findAll("button").find(value => value.text() === "预下载新渲染器资源");
+    await button!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toContain("超过 2 GiB 缓存上限");
+  });
+
   it("requires confirmation and supports cancelling before clearing the cache", async () => {
     const wrapper = mount(CacheDownloadPanel);
     await flushPromises();

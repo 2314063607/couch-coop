@@ -33,7 +33,13 @@ internal static class CustomAssetCatalogTests
             var texture = new byte[] { 9, 10 };
             var textureHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(texture));
             await File.WriteAllBytesAsync(Path.Combine(root, "sha256", textureHash + ".ktx2"), texture);
-            if (StreamDownloadCache.List(root).Length != 2) throw new Exception("Prepared stream texture was omitted.");
+            var ordered = StreamDownloadCache.List(root);
+            if (ordered.Length != 2 || ordered[0].Key != "sha256/" + streamHash)
+                throw new Exception("Stream catalog omitted a prepared texture or did not prioritize live browser-stream bytes.");
+            Directory.CreateDirectory(Path.Combine(root, "app", "render-stream"));
+            var wasm = Enumerable.Repeat(System.Text.Encoding.UTF8.GetBytes("render-stream-wasm-"), 256)
+                .SelectMany(value => value).ToArray();
+            await File.WriteAllBytesAsync(Path.Combine(root, "app", "render-stream", "test.wasm"), wasm);
             await using (var server = new CouchCoopBrowserServer(new StaticSpaFileProvider(root), null!,
                 preferredPort: 13341, resourceCacheRoot: root, streamDownloadRoot: root, isHeadlessClient: true, log: _ => { }))
             {
@@ -50,6 +56,20 @@ internal static class CustomAssetCatalogTests
                     || streamCatalog.RootElement.GetProperty("items").GetArrayLength() != 2) throw new Exception("Stream HTTP catalog invalid.");
                 if (!(await client.GetByteArrayAsync("/custom/cache/stream/" + streamHash)).SequenceEqual(streamBody))
                     throw new Exception("Stream HTTP route returned the coded body.");
+                using (var gzipRequest = new HttpRequestMessage(HttpMethod.Get, "/app/render-stream/test.wasm"))
+                {
+                    gzipRequest.Headers.AcceptEncoding.ParseAdd("gzip");
+                    using var gzipResponse = await client.SendAsync(gzipRequest);
+                    if (!gzipResponse.Content.Headers.ContentEncoding.Contains("gzip")
+                        || !gzipResponse.Headers.Vary.Contains("Accept-Encoding"))
+                        throw new Exception("Static wasm route did not negotiate gzip compression.");
+                    await using var compressed = await gzipResponse.Content.ReadAsStreamAsync();
+                    await using var gunzip = new System.IO.Compression.GZipStream(compressed, System.IO.Compression.CompressionMode.Decompress);
+                    using var decoded = new MemoryStream();
+                    await gunzip.CopyToAsync(decoded);
+                    if (!decoded.ToArray().SequenceEqual(wasm))
+                        throw new Exception("Gzip static wasm route did not round-trip the file bytes.");
+                }
                 await File.WriteAllBytesAsync(StreamDownloadCache.Resolve(root, streamHash)!, [0, 0, 0, 0]);
                 if ((await client.GetAsync("/custom/cache/stream/" + streamHash)).StatusCode != System.Net.HttpStatusCode.NotFound)
                     throw new Exception("Stream HTTP served corrupt bytes.");

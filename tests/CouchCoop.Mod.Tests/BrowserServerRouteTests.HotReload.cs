@@ -22,6 +22,9 @@ internal sealed partial class BrowserServerRouteTests
         var activeGeneration = acceptedStatus.GetProperty("activeGeneration").GetUInt32();
         Expect(activeGeneration > 0, "hot reload reports active generation after valid load");
         Expect(accepted.GetProperty("report").GetProperty("status").GetString() == "loaded", "hot reload reports loaded status");
+        var shadowAssemblyPath = accepted.GetProperty("report").GetProperty("shadowAssemblyPath").GetString() ?? string.Empty;
+        Expect(shadowAssemblyPath.Contains($"process-{Environment.ProcessId}", StringComparison.Ordinal),
+            "hot-reload shadow copy is scoped to this process so seats cannot overwrite a loaded DLL");
         Expect(accepted.GetProperty("report").GetProperty("previousGeneration").ValueKind == JsonValueKind.Number, "loaded report exposes previous generation");
         Expect(!accepted.GetProperty("report").GetProperty("previousRemainsActive").GetBoolean(), "loaded report marks previous generation inactive");
         Expect(accepted.GetProperty("report").GetProperty("previousDisposed").GetBoolean(), "loaded report marks previous generation disposed");

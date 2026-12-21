@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./assetCache", () => ({ cacheLimit: 2147483648, cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
   readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
-import { readAsset, writeAsset } from "./assetCache";
+import { cacheStats, readAsset, writeAsset } from "./assetCache";
 import {
   loadCatalog,
   precache,
@@ -12,6 +12,7 @@ describe("bulk resource cache", () => {
   const item = { url: "/custom/cache/res/hash?b=version", key: "key", bytes: 4 };
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(cacheStats).mockResolvedValue({ bytes: 0, count: 0 });
     vi.mocked(readAsset).mockResolvedValue(undefined);
     vi.mocked(writeAsset).mockResolvedValue(undefined);
   });
@@ -55,10 +56,34 @@ describe("bulk resource cache", () => {
       .rejects.toThrow("部分缓存未能保留");
     expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true, true);
   });
-  it("refuses oversized packs before downloading", async () => {
+  it("keeps the catalog prefix that fits and reports a partial plan", async () => {
+    vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
-    await expect(precache({ scope: "host-cached-resources", items: [item], totalBytes: 2147483649 }, new AbortController().signal, vi.fn())).rejects.toThrow("超过");
+    const first = { ...item, key: "first", bytes: 2_000_000_000 };
+    const second = { ...item, key: "second", bytes: 1_000_000_000 };
+    const onPlan = vi.fn();
+    const plan = await precache({ scope: "host-cached-resources", items: [first, second], totalBytes: 3_000_000_000 },
+      new AbortController().signal, vi.fn(), { onPlan });
+    expect(plan).toEqual({ items: 1, bytes: 2_000_000_000, totalItems: 2, totalBytes: 3_000_000_000, partial: true });
+    expect(onPlan).toHaveBeenCalledWith(plan);
+    expect(readAsset).toHaveBeenCalledTimes(2);
+    expect(readAsset).toHaveBeenCalledWith("first", { pin: true });
+    expect(readAsset).not.toHaveBeenCalledWith("second", expect.anything());
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("refuses a single resource larger than the cache limit", async () => {
+    const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
+    await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 2147483649 }], totalBytes: 2147483649 },
+      new AbortController().signal, vi.fn())).rejects.toThrow("超过");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("counts reclaimable cache bytes when checking the browser storage estimate", async () => {
+    trackCacheWrites();
+    vi.mocked(cacheStats).mockResolvedValue({ bytes: 2_000_000_000, count: 10 });
+    vi.stubGlobal("navigator", { storage: { estimate: vi.fn(async () => ({ quota: 2_000_000_050, usage: 2_000_000_000 })) } });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(100))));
+    await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 100 }], totalBytes: 100 },
+      new AbortController().signal, vi.fn())).resolves.toMatchObject({ items: 1, bytes: 100, partial: false });
   });
   it("honors cancellation before downloading", async () => {
     const stop = new AbortController(); stop.abort();
@@ -75,7 +100,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", fetcher);
 
     const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
-    const completion = expect(run).resolves.toBeUndefined();
+    const completion = expect(run).resolves.toMatchObject({ items: 1, bytes: 4, partial: false });
     await vi.runAllTimersAsync();
     await completion;
     expect(fetcher).toHaveBeenCalledTimes(3);
@@ -97,7 +122,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", fetcher);
 
     const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
-    const completion = expect(run).resolves.toBeUndefined();
+    const completion = expect(run).resolves.toMatchObject({ items: 1, bytes: 4, partial: false });
     await vi.advanceTimersByTimeAsync(PRECACHE_IDLE_TIMEOUT_MS);
     await vi.runAllTimersAsync();
     await completion;
@@ -112,7 +137,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", fetcher);
 
     const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
-    const completion = expect(run).resolves.toBeUndefined();
+    const completion = expect(run).resolves.toMatchObject({ items: 1, bytes: 4, partial: false });
     for (let index = 0; index < 4; index++) {
       await vi.advanceTimersByTimeAsync(10_000);
       streamController.enqueue(new Uint8Array([index]));
@@ -141,7 +166,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", fetcher);
 
     const run = precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn());
-    const completion = expect(run).resolves.toBeUndefined();
+    const completion = expect(run).resolves.toMatchObject({ items: 1, bytes: 4, partial: false });
     await vi.advanceTimersByTimeAsync(PRECACHE_REQUEST_TIMEOUT_MS);
     await vi.runAllTimersAsync();
     await completion;
@@ -176,7 +201,7 @@ describe("bulk resource cache", () => {
       await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
       pending.shift()!();
     }
-    await expect(run).resolves.toBeUndefined();
+    await expect(run).resolves.toMatchObject({ items: 5, bytes: 20, partial: false });
 
     expect(maxActive).toBe(2);
     expect(progress).toHaveBeenCalledTimes(6);

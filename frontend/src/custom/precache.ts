@@ -4,6 +4,8 @@ import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib
 export type CatalogItem = { url: string; key: string; bytes: number };
 export type Catalog = { scope: string; items: CatalogItem[]; totalBytes: number };
 export type CacheRenderer = "classic" | "stream";
+export type PrecachePlan = { items: number; bytes: number; totalItems: number; totalBytes: number; partial: boolean };
+export type PrecacheOptions = { onPlan?: (plan: PrecachePlan) => void };
 export const PRECACHE_CONCURRENCY = 2;
 export const PRECACHE_MAX_RETRIES = 2;
 export const PRECACHE_IDLE_TIMEOUT_MS = 15_000;
@@ -149,26 +151,47 @@ export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer 
   });
   return { ...value, items, totalBytes: items.reduce((sum, item) => sum + item.bytes, 0) };
 }
+export function selectCatalogItems(items: CatalogItem[], limit = cacheLimit): CatalogItem[] {
+  const selected: CatalogItem[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    if (bytes + item.bytes > limit) break;
+    selected.push(item);
+    bytes += item.bytes;
+  }
+  return selected;
+}
+
 export async function precache(catalog: Catalog, signal: AbortSignal,
-  progress: (done: number, bytes: number) => void): Promise<void> {
-  if (catalog.totalBytes > cacheLimit) throw new Error("这份资源目录超过 2 GiB 缓存上限，无法完整保留");
-  await cacheStats(); // Storage must actually be available before starting a download.
-  let missingBytes = 0;
+  progress: (done: number, bytes: number) => void, options: PrecacheOptions = {}): Promise<PrecachePlan> {
+  const selected = selectCatalogItems(catalog.items);
+  if (selected.length === 0 && catalog.items.length > 0)
+    throw new Error("这份资源目录超过 2 GiB 缓存上限，无法保留任何资源");
+  const totalBytes = catalog.items.reduce((sum, item) => sum + item.bytes, 0);
+  const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0);
+  const plan: PrecachePlan = { items: selected.length, bytes: selectedBytes,
+    totalItems: catalog.items.length, totalBytes, partial: selected.length < catalog.items.length };
+  options.onPlan?.(plan);
+  const beforeStats = await cacheStats(); // Storage must actually be available before starting a download.
   let done = 0, bytes = 0;
   const present = new Set<string>();
-  for (const item of catalog.items) {
+  for (const item of selected) {
     signal.throwIfAborted();
     // Touch and pin every surviving item before new downloads can evict anything.
     if (await readAsset(item.key, { pin: true })) { present.add(item.key); done++; bytes += item.bytes; }
-    else missingBytes += item.bytes;
   }
   progress(done, bytes);
-  if (navigator.storage?.estimate) {
+  const missing = selected.filter(item => !present.has(item.key));
+  const missingBytes = missing.reduce((sum, item) => sum + item.bytes, 0);
+  if (navigator.storage?.estimate && missingBytes > 0) {
     const estimate = await navigator.storage.estimate();
-    if (estimate.quota !== undefined && estimate.usage !== undefined
-      && missingBytes > Math.max(0, estimate.quota - estimate.usage)) throw new Error("浏览器剩余存储不足，请腾出空间后再下载");
+    if (estimate.quota !== undefined && estimate.usage !== undefined) {
+      // Our own cache bytes are reclaimable; only the non-cache usage is fixed. Comparing raw quota-usage
+      // rejected every refresh once the 2 GiB cache itself was full.
+      const fixedUsage = Math.max(0, estimate.usage - beforeStats.bytes);
+      if (fixedUsage + bytes + missingBytes > estimate.quota) throw new Error("浏览器剩余存储不足，请腾出空间后再下载");
+    }
   }
-  const missing = catalog.items.filter(item => !present.has(item.key));
   if (missing.length > 0) {
     const downloads = new AbortController();
     const onAbort = () => downloads.abort(abortReason(signal));
@@ -197,8 +220,9 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
       signal.removeEventListener("abort", onAbort);
     }
   }
-  for (const item of catalog.items) {
+  for (const item of selected) {
     signal.throwIfAborted();
     if (!await readAsset(item.key, { pin: true, touch: false })) throw new Error("部分缓存未能保留，请检查浏览器空间后重试");
   }
+  return plan;
 }

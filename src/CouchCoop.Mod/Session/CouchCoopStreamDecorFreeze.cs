@@ -35,6 +35,7 @@ public static class CouchCoopStreamDecorFreeze
     private static volatile bool _tweensDesired;
     private static volatile bool _intentsDesired;
     private static volatile bool _active;
+    private static bool _nodeAddedSubscribed;
     private static volatile bool _tweensActive;
     private static volatile bool _intentsActive;
     private static int _generation;
@@ -96,7 +97,11 @@ public static class CouchCoopStreamDecorFreeze
                 if (ShouldFreeze(_armed, _desired))
                 {
                     var activateIntents = _intentsDesired && !_intentsActive && TryActivateIntents();
-                    if (!_active) tree.NodeAdded += OnNodeAdded;
+                    if (!_nodeAddedSubscribed)
+                    {
+                        tree.NodeAdded += OnNodeAdded;
+                        _nodeAddedSubscribed = true;
+                    }
                     if (!_active || activateIntents) Walk(tree.Root, _intentsActive || activateIntents);
                     _active = true;
                     _intentsActive |= activateIntents;
@@ -109,7 +114,7 @@ public static class CouchCoopStreamDecorFreeze
 
     private static void NextFrame(Action action)
     {
-        if (EngineState.Tree is null) return;
+        if (EngineState.Tree is not { } tree) return;
         var generation = _generation;
         Callable callback = default;
         callback = Callable.From(() =>
@@ -118,7 +123,12 @@ public static class CouchCoopStreamDecorFreeze
             if (generation == _generation) action();
         });
         EngineState.DeferredFrames.Add(callback);
-        GameDeferred.Register(() => EngineState.Tree.Connect(SceneTree.SignalName.ProcessFrame, callback, (uint)GodotObject.ConnectFlags.OneShot));
+        GameDeferred.Register(() =>
+        {
+            if (generation != _generation || !GodotObject.IsInstanceValid(tree)
+                || tree.IsConnected(SceneTree.SignalName.ProcessFrame, callback)) return;
+            tree.Connect(SceneTree.SignalName.ProcessFrame, callback, (uint)GodotObject.ConnectFlags.OneShot);
+        });
     }
 
     private static void OnNodeAdded(Node node) => NextFrame(() =>
@@ -192,9 +202,31 @@ public static class CouchCoopStreamDecorFreeze
 
         var offset = sprite.Offset;
         var centered = sprite.Centered;
-        var frames = textures.Select(texture => new RenderStreamFlipbookFrame<Texture2D>(
-            texture, IntentFrameRect(texture.GetSize(), offset, centered))).ToArray();
+        var frames = new List<RenderStreamFlipbookFrame<Texture2D>>(textures.Count);
+        foreach (var texture in textures)
+        {
+            if (!TryGetFrameTextureSize(texture, out var size)) continue;
+            frames.Add(new(texture, IntentFrameRect(size, offset, centered)));
+        }
+        if (frames.Count == 0) return null;
         return new(sprite.GetInstanceId(), animation, frames, texture => sprite.Texture = texture);
+    }
+
+    private static bool TryGetFrameTextureSize(Texture2D texture, out Vector2 size)
+    {
+        size = default;
+        if (texture is null || !GodotObject.IsInstanceValid(texture)) return false;
+        if (texture is AtlasTexture { Atlas: null }) return false;
+        try
+        {
+            if (!texture.GetRid().IsValid) return false;
+            size = texture.GetSize();
+            return size.X > 0 && size.Y > 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal static bool SupportsIntentGlyph(Type glyphType) => typeof(Sprite2D).IsAssignableFrom(glyphType);
@@ -295,9 +327,16 @@ public static class CouchCoopStreamDecorFreeze
         var changed = _active || _tweensActive;
         if (EngineState.Tree is { } tree && GodotObject.IsInstanceValid(tree))
         {
-            tree.NodeAdded -= OnNodeAdded;
-            foreach (var callback in EngineState.DeferredFrames) tree.Disconnect(SceneTree.SignalName.ProcessFrame, callback);
+            if (_nodeAddedSubscribed)
+            {
+                tree.NodeAdded -= OnNodeAdded;
+                _nodeAddedSubscribed = false;
+            }
+            foreach (var callback in EngineState.DeferredFrames)
+                if (tree.IsConnected(SceneTree.SignalName.ProcessFrame, callback))
+                    tree.Disconnect(SceneTree.SignalName.ProcessFrame, callback);
         }
+        else _nodeAddedSubscribed = false;
         EngineState.DeferredFrames.Clear();
         _generation++;
         if (_intentsActive) DeactivateIntents();

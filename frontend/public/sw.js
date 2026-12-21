@@ -173,6 +173,11 @@ function classifyRequest(request, selfOrigin) {
   // The game session socket. Never, under any circumstances.
   if (url.pathname === "/ws" || url.pathname.startsWith("/ws/")) return "bypass";
 
+  // The new renderer's core, glue and build metadata keep fixed URLs across rebuilds. They are validated by
+  // the host's ETag (max-age=0, must-revalidate); pinning them cache-first would serve a stale core after an
+  // update. `/app/` chunks below carry content hashes and remain safe to cache.
+  if (url.pathname.startsWith("/app/render-stream/")) return "bypass";
+
   if (request.mode === "navigate") return "navigate";
 
   return CACHE_FIRST_PREFIXES.some((prefix) => url.pathname.startsWith(prefix)) ? "asset" : "bypass";

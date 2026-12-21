@@ -27,8 +27,11 @@ export function assetKey(url: URL): string | null {
 type Entry = { bytes: ArrayBuffer; type: string; used: number };
 type SizeEntry = { size: number; used: number; pinned?: boolean };
 type EvictionRow = { key: IDBValidKey; size: number; used: number; pinned: boolean };
+type Totals = { bytes: number; count: number };
 export const cacheLimit = 2 * 1024 * 1024 * 1024;
 const databaseName = "couchcoop-assets";
+const databaseVersion = 3;
+const totalsKey = "totals";
 export type CachePersistenceState = "persistent" | "best-effort" | "unavailable";
 let database: Promise<IDBDatabase> | undefined;
 let lastUsed = 0;
@@ -62,14 +65,33 @@ export function planEvictions(rows: EvictionRow[], incomingKey: IDBValidKey, inc
 function db(): Promise<IDBDatabase> {
   if (!database) {
     database = new Promise<IDBDatabase>((resolve, reject) => {
-      const open = indexedDB.open(databaseName, 2);
-      open.onupgradeneeded = () => {
-        const assets = open.result.objectStoreNames.contains("assets") ? open.transaction!.objectStore("assets") : open.result.createObjectStore("assets");
-        const sizes = open.result.createObjectStore("sizes");
-        const cursor = assets.openCursor();
+      const open = indexedDB.open(databaseName, databaseVersion);
+      open.onupgradeneeded = (event) => {
+        const oldVersion = event.oldVersion;
+        const transaction = open.transaction!;
+        const assets = open.result.objectStoreNames.contains("assets")
+          ? transaction.objectStore("assets") : open.result.createObjectStore("assets");
+        const sizes = open.result.objectStoreNames.contains("sizes")
+          ? transaction.objectStore("sizes") : open.result.createObjectStore("sizes");
+        const meta = open.result.objectStoreNames.contains("meta")
+          ? transaction.objectStore("meta") : open.result.createObjectStore("meta");
+        let bytes = 0;
+        let count = 0;
+        const finish = () => { meta.put({ bytes, count } satisfies Totals, totalsKey); };
+        const cursor = (oldVersion < 2 ? assets : sizes).openCursor();
         cursor.onsuccess = () => {
           const row = cursor.result;
-          if (row) { sizes.put({ size: row.value.bytes.byteLength, used: row.value.used, pinned: false }, row.key); row.continue(); }
+          if (!row) { finish(); return; }
+          if (oldVersion < 2) {
+            const size = row.value.bytes.byteLength;
+            sizes.put({ size, used: row.value.used, pinned: false }, row.key);
+            bytes += size;
+            count += 1;
+          } else {
+            bytes += row.value.size;
+            count += 1;
+          }
+          row.continue();
         };
       };
       open.onsuccess = () => {
@@ -114,9 +136,10 @@ export async function requestCachePersistence(): Promise<CachePersistenceState> 
 export async function clearAssetCache(): Promise<void> {
   const opened = await db();
   await new Promise<void>((resolve, reject) => {
-    const tx = opened.transaction(["assets", "sizes"], "readwrite");
+    const tx = opened.transaction(["assets", "sizes", "meta"], "readwrite");
     tx.objectStore("assets").clear();
     tx.objectStore("sizes").clear();
+    tx.objectStore("meta").put({ bytes: 0, count: 0 } satisfies Totals, totalsKey);
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("无法清空网页资源缓存"));
   });
@@ -153,12 +176,19 @@ export async function readAsset(key: string, options: { pin?: boolean; touch?: b
 export async function cacheStats(): Promise<{ bytes: number; count: number }> {
   const database = await db();
   return new Promise((resolve, reject) => {
-    const stats = { bytes: 0, count: 0 };
-    const request = database.transaction("sizes").objectStore("sizes").openCursor();
+    const request = database.transaction("meta").objectStore("meta").get(totalsKey);
     request.onsuccess = () => {
-      const row = request.result;
-      if (!row) { resolve(stats); return; }
-      stats.bytes += row.value.size; stats.count++; row.continue();
+      const totals = request.result as Totals | undefined;
+      if (totals) { resolve({ bytes: totals.bytes, count: totals.count }); return; }
+      // A database created before the meta store has no totals row. Scan once so a later write repairs it.
+      const stats = { bytes: 0, count: 0 };
+      const cursor = database.transaction("sizes").objectStore("sizes").openCursor();
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) { resolve(stats); return; }
+        stats.bytes += row.value.size; stats.count++; row.continue();
+      };
+      cursor.onerror = () => reject(cursor.error);
     };
     request.onerror = () => reject(request.error);
   });
@@ -169,34 +199,65 @@ export async function writeAsset(key: string, entry: Entry, strict = false, pin 
   try {
     const database = await db();
     await new Promise<void>((resolve, reject) => {
-      const tx = database.transaction(["assets", "sizes"], "readwrite");
+      const tx = database.transaction(["assets", "sizes", "meta"], "readwrite");
       const store = tx.objectStore("assets");
       const sizes = tx.objectStore("sizes");
-      const rows: EvictionRow[] = [];
+      const meta = tx.objectStore("meta");
       let failure: Error | undefined;
-      const cursor = sizes.openCursor();
-      cursor.onsuccess = () => {
-        const row = cursor.result;
-        if (row) {
-          rows.push({ key: row.key, size: row.value.size, used: row.value.used, pinned: row.value.pinned === true });
-          row.continue();
-          return;
-        }
-        const existing = rows.find(row => row.key === key);
+      let totals: Totals | undefined;
+      let existing: SizeEntry | undefined;
+      let pending = 2;
+      const ready = () => {
+        if (--pending) return;
         const effectivePin = pin || existing?.pinned === true;
-        const victims = planEvictions(rows, key, entry.bytes.byteLength, effectivePin, limit);
-        if (victims === null) {
-          if (strict) {
-            failure = new Error("缓存空间不足，无法保留全部预下载资源");
-            tx.abort();
-          }
+        const baseBytes = totals ? Math.max(0, totals.bytes - (existing?.size ?? 0)) : 0;
+        const baseCount = totals ? Math.max(0, totals.count - (existing ? 1 : 0)) : 0;
+        const commit = (victims: IDBValidKey[], evictedBytes: number, evictedCount: number,
+          exactBaseBytes: number, exactBaseCount: number) => {
+          for (const victim of victims) { store.delete(victim); sizes.delete(victim); }
+          const used = nextUsed(entry.used);
+          store.put({ ...entry, used }, key);
+          sizes.put({ size: entry.bytes.byteLength, used, pinned: effectivePin } satisfies SizeEntry, key);
+          meta.put({ bytes: exactBaseBytes - evictedBytes + entry.bytes.byteLength,
+            count: exactBaseCount - evictedCount + 1 } satisfies Totals, totalsKey);
+        };
+        if (totals && baseBytes + entry.bytes.byteLength <= limit) {
+          commit([], 0, 0, baseBytes, baseCount);
           return;
         }
-        for (const victim of victims) { store.delete(victim); sizes.delete(victim); }
-        const used = nextUsed(entry.used);
-        store.put({ ...entry, used }, key);
-        sizes.put({ size: entry.bytes.byteLength, used, pinned: effectivePin } satisfies SizeEntry, key);
+        const rows: EvictionRow[] = [];
+        const cursor = sizes.openCursor();
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (row) {
+            if (row.key !== key)
+              rows.push({ key: row.key, size: row.value.size, used: row.value.used, pinned: row.value.pinned === true });
+            row.continue();
+            return;
+          }
+          const exactBaseBytes = rows.reduce((sum, row) => sum + row.size, 0);
+          const exactBaseCount = rows.length;
+          const victims = planEvictions(rows, key, entry.bytes.byteLength, effectivePin, limit);
+          if (victims === null) {
+            if (strict) {
+              failure = new Error("缓存空间不足，无法保留全部预下载资源");
+              tx.abort();
+            }
+            return;
+          }
+          const victimSet = new Set(victims);
+          let evictedBytes = 0, evictedCount = 0;
+          for (const row of rows) if (victimSet.has(row.key)) { evictedBytes += row.size; evictedCount++; }
+          commit(victims, evictedBytes, evictedCount, exactBaseBytes, exactBaseCount);
+        };
+        cursor.onerror = () => { failure = cursor.error instanceof Error ? cursor.error : undefined; tx.abort(); };
       };
+      const totalsRequest = meta.get(totalsKey);
+      totalsRequest.onsuccess = () => { totals = totalsRequest.result as Totals | undefined; ready(); };
+      totalsRequest.onerror = () => { failure = totalsRequest.error instanceof Error ? totalsRequest.error : undefined; tx.abort(); };
+      const existingRequest = sizes.get(key);
+      existingRequest.onsuccess = () => { existing = existingRequest.result as SizeEntry | undefined; ready(); };
+      existingRequest.onerror = () => { failure = existingRequest.error instanceof Error ? existingRequest.error : undefined; tx.abort(); };
       tx.oncomplete = () => resolve();
       tx.onerror = tx.onabort = () => reject(failure ?? tx.error);
     });
@@ -225,18 +286,27 @@ export async function pruneStaleVersionAssets(currentToken: string): Promise<num
   try {
     const database = await db();
     return await new Promise<number>((resolve, reject) => {
-      const tx = database.transaction(["assets", "sizes"], "readwrite");
+      const tx = database.transaction(["assets", "sizes", "meta"], "readwrite");
       const assets = tx.objectStore("assets");
       const sizes = tx.objectStore("sizes");
+      const meta = tx.objectStore("meta");
       let removed = 0;
+      let keptBytes = 0;
+      let keptCount = 0;
       const cursor = sizes.openCursor();
       cursor.onsuccess = () => {
         const row = cursor.result;
-        if (!row) return;
+        if (!row) {
+          meta.put({ bytes: keptBytes, count: keptCount } satisfies Totals, totalsKey);
+          return;
+        }
         if (isStaleVersionKey(row.key, currentToken)) {
           assets.delete(row.key);
           sizes.delete(row.key);
           removed++;
+        } else {
+          keptBytes += row.value.size;
+          keptCount++;
         }
         row.continue();
       };

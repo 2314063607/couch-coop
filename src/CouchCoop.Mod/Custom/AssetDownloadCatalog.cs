@@ -16,7 +16,8 @@ internal static class AssetDownloadCatalog
         if (root is null || !Directory.Exists(Path.Combine(root, "res"))) return [];
         return Directory.EnumerateFiles(Path.Combine(root, "res"), "*.bin")
             .Select(path => (Hash: Path.GetFileNameWithoutExtension(path), Path: path))
-            .Where(row => Resolve(root, row.Hash) is not null)
+            .Where(row => Regex.IsMatch(row.Hash, "^[a-f0-9]{64}$")
+                && File.Exists(Path.ChangeExtension(row.Path, ".meta")))
             .OrderBy(row => row.Hash, StringComparer.Ordinal).Take(50000)
             .Select(row => new Item($"/custom/cache/res/{row.Hash}?b={Uri.EscapeDataString(version)}",
                 $"legacy/{version}/res/{row.Hash}", new FileInfo(row.Path).Length)).ToArray();

@@ -22,6 +22,7 @@ public static class CouchCoopStreamStaticParticles
     private static volatile bool _armed;
     private static volatile bool _desired;
     private static volatile bool _active;
+    private static bool _nodeAddedSubscribed;
     private static int _generation;
 
     // Public because the reloadable server calls the process-wide session owner in the mod assembly.
@@ -114,6 +115,7 @@ public static class CouchCoopStreamStaticParticles
         if (!Patches.StreamStaticParticleStartPatch.Apply()) return;
         _active = true;
         EngineState.Tree.NodeAdded += OnNodeAdded;
+        _nodeAddedSubscribed = true;
         Walk(EngineState.Tree.Root);
         // The walk's requests need an internal process before the buffers can be held.
         NextFrame(() => NextFrame(() => LogTransition("active")));
@@ -126,9 +128,16 @@ public static class CouchCoopStreamStaticParticles
         _generation++;
         if (EngineState.Tree is { } tree && GodotObject.IsInstanceValid(tree))
         {
-            tree.NodeAdded -= OnNodeAdded;
-            foreach (var callback in EngineState.DeferredFrames) tree.Disconnect(SceneTree.SignalName.ProcessFrame, callback);
+            if (_nodeAddedSubscribed)
+            {
+                tree.NodeAdded -= OnNodeAdded;
+                _nodeAddedSubscribed = false;
+            }
+            foreach (var callback in EngineState.DeferredFrames)
+                if (tree.IsConnected(SceneTree.SignalName.ProcessFrame, callback))
+                    tree.Disconnect(SceneTree.SignalName.ProcessFrame, callback);
         }
+        else _nodeAddedSubscribed = false;
         EngineState.DeferredFrames.Clear();
         EngineState.Deadlines.Clear();
         EngineState.PendingStarts.Clear();
@@ -144,7 +153,7 @@ public static class CouchCoopStreamStaticParticles
 
     private static void NextFrame(Action action)
     {
-        if (EngineState.Tree is null) return;
+        if (EngineState.Tree is not { } tree) return;
         var generation = _generation;
         Callable callback = default;
         callback = Callable.From(() =>
@@ -153,7 +162,12 @@ public static class CouchCoopStreamStaticParticles
             if (generation == _generation) action();
         });
         EngineState.DeferredFrames.Add(callback);
-        GameDeferred.Register(() => EngineState.Tree.Connect(SceneTree.SignalName.ProcessFrame, callback, (uint)GodotObject.ConnectFlags.OneShot));
+        GameDeferred.Register(() =>
+        {
+            if (generation != _generation || !GodotObject.IsInstanceValid(tree)
+                || tree.IsConnected(SceneTree.SignalName.ProcessFrame, callback)) return;
+            tree.Connect(SceneTree.SignalName.ProcessFrame, callback, (uint)GodotObject.ConnectFlags.OneShot);
+        });
     }
 
     private static void OnNodeAdded(Node node)

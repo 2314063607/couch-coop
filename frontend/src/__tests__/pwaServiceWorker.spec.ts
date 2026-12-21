@@ -269,6 +269,9 @@ describe("service worker: pure decisions", () => {
     expect(classify("/app/index-BQz1a9.js")).toBe("asset");
     // Vite emits module workers (the audio transport) as hashed chunks under the same /app/ prefix.
     expect(classify("/app/audioTransport.worker-C7x2Lm9q.js")).toBe("asset");
+    // The new renderer's core has a fixed URL and is revalidated through the host's ETag.
+    expect(classify("/app/render-stream/rs_gsw_wasm_bg.wasm")).toBe("bypass");
+    expect(classify("/app/render-stream/core-build")).toBe("bypass");
     expect(classify("/icons/icon-192.png")).toBe("asset");
 
     // Live game/session data must never be served from a cache.

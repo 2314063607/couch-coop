@@ -29,6 +29,11 @@ public static class CouchCoopHotReloadProtocol
     };
 
     private static readonly object Gate = new();
+    // A seat and its host load the same mod directory. A shared generation-N path makes the second process
+    // overwrite a DLL the first process has mapped, which fails on Windows with a sharing violation. Keying the
+    // directory by PID keeps each process's copies private; a reused PID finds its stale files unlocked.
+    private static readonly string ProcessShadowKey =
+        Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static string? _modDirectory;
     private static string _overlayLayoutJson = DefaultOverlayLayoutJson;
     private static int _activeGeneration;
@@ -180,7 +185,16 @@ public static class CouchCoopHotReloadProtocol
             }
 
             var generation = _activeGeneration + 1;
-            var shadowAssemblyPath = ShadowCopy(request.LogicArtifactPath, generation);
+            var shadowAssemblyPath = string.Empty;
+            try
+            {
+                shadowAssemblyPath = ShadowCopy(request.LogicArtifactPath, generation);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return Failure(request, shadowAssemblyPath, "reload_shadow_copy_failed", "shadow", exception.Message, false, exception);
+            }
+
             var loadContext = new AssemblyLoadContext($"{LogicAssemblyName}:{generation}", isCollectible: true);
             ICouchCoopHotGeneration? newGeneration = null;
             try
@@ -306,7 +320,8 @@ public static class CouchCoopHotReloadProtocol
 
     private static string ShadowCopy(string sourceAssemblyPath, int generation)
     {
-        var shadowDirectory = Path.Combine(ExpectedHotReloadDirectoryUnsafe(), ".shadow", $"generation-{generation}");
+        var shadowDirectory = Path.Combine(ExpectedHotReloadDirectoryUnsafe(), ".shadow",
+            $"process-{ProcessShadowKey}", $"generation-{generation}");
         Directory.CreateDirectory(shadowDirectory);
         var shadowAssemblyPath = Path.Combine(shadowDirectory, Path.GetFileName(sourceAssemblyPath));
         File.Copy(sourceAssemblyPath, shadowAssemblyPath, overwrite: true);

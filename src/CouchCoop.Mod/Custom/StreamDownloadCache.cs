@@ -17,7 +17,7 @@ internal static class StreamDownloadCache
     internal static string? Resolve(string? root, string hash)
     {
         if (root is null || !ValidHash(hash)) return null;
-        foreach (var extension in new[] { ".bin", ".grt", ".ktx2", ".gom1", ".grm", ".grp" })
+        foreach (var extension in ResourceExtensions)
         {
             var directory = extension == ".bin" ? "browser-stream" : "sha256";
             var path = Path.Combine(root, directory, hash + extension);
@@ -25,16 +25,39 @@ internal static class StreamDownloadCache
         }
         return null;
     }
+    private static readonly string[] ResourceExtensions = [".bin", ".grt", ".ktx2", ".gom1", ".grm", ".grp"];
     internal static AssetDownloadCatalog.Item[] List(string? root)
     {
         if (root is null) return [];
-        return new[] { "browser-stream", "sha256" }.Select(leaf => Path.Combine(root, leaf))
-            .Where(Directory.Exists).SelectMany(directory => Directory.EnumerateFiles(directory))
-            .Select(Path.GetFileNameWithoutExtension).OfType<string>().Where(ValidHash).Distinct()
-            .Order(StringComparer.Ordinal).Take(50000)
-            .Select(hash => (Hash: hash, Path: Resolve(root, hash))).Where(row => row.Path is not null)
-            .Select(row => new AssetDownloadCatalog.Item($"/custom/cache/stream/{row.Hash}",
-                $"sha256/{row.Hash}", new FileInfo(row.Path!).Length)).ToArray();
+        // One directory pass per extension, in Resolve's priority order. Probing every hash against every
+        // extension turned a 9k-file cache into ~55k filesystem stats and made the catalog request take seconds.
+        var byHash = new Dictionary<string, (int Priority, long Bytes)>(StringComparer.Ordinal);
+        for (var priority = 0; priority < ResourceExtensions.Length; priority++)
+        {
+            var extension = ResourceExtensions[priority];
+            var directory = Path.Combine(root, extension == ".bin" ? "browser-stream" : "sha256");
+            if (!Directory.Exists(directory)) continue;
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(directory); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+            foreach (var path in files)
+            {
+                var name = Path.GetFileName(path);
+                if (!name.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) continue;
+                var hash = Path.GetFileNameWithoutExtension(name);
+                if (!ValidHash(hash) || byHash.ContainsKey(hash)) continue;
+                long length;
+                try { length = new FileInfo(path).Length; }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+                if (length > MaxResourceBytes) continue;
+                byHash[hash] = (priority, length);
+            }
+        }
+        // Keep browser-stream (.bin) entries first: when the full catalog exceeds the browser's 2 GiB cache,
+        // the client can retain the live stream resources and skip the lower-priority prepared variants.
+        return byHash.OrderBy(row => row.Value.Priority).ThenBy(row => row.Key, StringComparer.Ordinal).Take(50000)
+            .Select(row => new AssetDownloadCatalog.Item($"/custom/cache/stream/{row.Key}",
+                $"sha256/{row.Key}", row.Value.Bytes)).ToArray();
     }
     internal static async Task<byte[]> ReadVerifiedAsync(string path, string hash, CancellationToken token)
     {

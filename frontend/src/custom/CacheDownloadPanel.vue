@@ -27,10 +27,15 @@ async function download(renderer: CacheRenderer): Promise<void> {
     const [catalog, granted] = await Promise.all([loadCatalog(stop.signal, renderer), requestingPersistence]);
     persistence.value = granted;
     if (!catalog.items.length) { status.value = `主机还没有可预下载的${label}资源`; return; }
-    await precache(catalog, stop.signal, (done, bytes) => {
-      status.value = `${label}：已缓存 ${done}/${catalog.items.length}（${mb(bytes)} / ${mb(catalog.totalBytes)} MiB）`;
-    });
-    status.value = `${label}本次目录缓存完成；未来生成的资源仍需首次下载`;
+    let plan = { items: catalog.items.length, bytes: catalog.totalBytes,
+      totalItems: catalog.items.length, totalBytes: catalog.totalBytes, partial: false };
+    const result = await precache(catalog, stop.signal, (done, bytes) => {
+      status.value = `${label}：已缓存 ${done}/${plan.items}（${mb(bytes)} / ${mb(plan.bytes)} MiB）`;
+    }, { onPlan: value => { plan = value; } });
+    if (result) plan = result;
+    status.value = plan.partial
+      ? `${label}：目录共 ${mb(plan.totalBytes)} MiB，超过 2 GiB 缓存上限；已保留前 ${plan.items}/${plan.totalItems} 项（${mb(plan.bytes)} MiB）`
+      : `${label}本次目录缓存完成；未来生成的资源仍需首次下载`;
   } catch (error) {
     status.value = stop.signal.aborted ? "已取消，已缓存部分保留，可再次点击继续"
       : error instanceof DOMException && error.name === "QuotaExceededError" ? "浏览器存储空间不足，缓存未完成；请腾出空间后重试"

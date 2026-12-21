@@ -52,9 +52,23 @@ public sealed partial class CouchCoopBrowserServer
         }
 
         var headers = Custom.StaticCachePolicy.Headers(request.Path, file.Bytes);
+        var compressible = Custom.StaticResponseCompression.ShouldCompress(request.Path, file.ContentType, file.Bytes.Length);
+        if (compressible) headers["Vary"] = "Accept-Encoding";
+        var gzip = compressible && Custom.StaticResponseCompression.AcceptsGzip(request.Header("Accept-Encoding"));
+        if (gzip)
+        {
+            headers["Content-Encoding"] = "gzip";
+            headers["ETag"] = headers["ETag"].TrimEnd('"') + "-gzip\"";
+        }
         if (request.Header("If-None-Match") == headers["ETag"])
         {
             await HttpResponseWriter.WriteBytesAsync(stream, 304, "Not Modified", [], file.ContentType, headers, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        if (gzip)
+        {
+            var body = Custom.StaticResponseCompression.Gzip(file.Bytes, headers["ETag"] + ":" + file.Bytes.Length);
+            await HttpResponseWriter.WriteBytesAsync(stream, 200, "OK", body, file.ContentType, headers, cancellationToken).ConfigureAwait(false);
             return;
         }
         await HttpResponseWriter.WriteBytesAsync(stream, 200, "OK", file.Bytes, file.ContentType, headers, cancellationToken).ConfigureAwait(false);
