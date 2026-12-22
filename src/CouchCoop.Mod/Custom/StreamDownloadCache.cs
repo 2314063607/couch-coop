@@ -53,7 +53,7 @@ internal static class StreamDownloadCache
                 byHash[hash] = (priority, length);
             }
         }
-        // Keep browser-stream (.bin) entries first: when the full catalog exceeds the browser's 2 GiB cache,
+        // Keep browser-stream (.bin) entries first: when the full catalog exceeds the browser cache limit,
         // the client can retain the live stream resources and skip the lower-priority prepared variants.
         return byHash.OrderBy(row => row.Value.Priority).ThenBy(row => row.Key, StringComparer.Ordinal).Take(50000)
             .Select(row => new AssetDownloadCatalog.Item($"/custom/cache/stream/{row.Key}",

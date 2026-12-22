@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, type CachePersistenceState } from "./assetCache";
+import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, type CachePersistenceState } from "./assetCache";
 import { loadCatalog, precache, type CacheRenderer } from "./precache";
 const status = ref("");
 const busy = ref(false);
@@ -34,7 +34,7 @@ async function download(renderer: CacheRenderer): Promise<void> {
     }, { onPlan: value => { plan = value; } });
     if (result) plan = result;
     status.value = plan.partial
-      ? `${label}：目录共 ${mb(plan.totalBytes)} MiB，超过 2 GiB 缓存上限；已保留前 ${plan.items}/${plan.totalItems} 项（${mb(plan.bytes)} MiB）`
+      ? `${label}：目录共 ${mb(plan.totalBytes)} MiB，超过 ${cacheLimitLabel} 缓存上限；已保留前 ${plan.items}/${plan.totalItems} 项（${mb(plan.bytes)} MiB）`
       : `${label}本次目录缓存完成；未来生成的资源仍需首次下载`;
   } catch (error) {
     status.value = stop.signal.aborted ? "已取消，已缓存部分保留，可再次点击继续"
@@ -82,7 +82,7 @@ onUnmounted(() => stop?.abort());
       </div>
     </div>
     <p>仅下载主机已有资源（含已准备的 Mod 资源）。新渲染器包含主机纹理缓存及已转发资源；未来场景资源和实时同步仍会产生流量。</p>
-    <p v-if="stored !== undefined">网页缓存 {{ mb(stored) }} MiB / 2 GiB；浏览器实际配额可能更小。</p>
+    <p v-if="stored !== undefined">网页缓存 {{ mb(stored) }} MiB / {{ cacheLimitLabel }}；浏览器实际配额可能更小。</p>
     <p v-if="persistenceMessage" data-testid="cache-persistence">{{ persistenceMessage }}</p>
     <p role="status">{{ status }}</p>
   </div>

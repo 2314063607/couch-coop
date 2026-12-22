@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("./assetCache", () => ({ cacheLimit: 2147483648, cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
+vi.mock("./assetCache", () => ({ cacheLimit: 5 * 1024 * 1024 * 1024, cacheLimitLabel: "5 GiB",
+  cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
   readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
 import { cacheStats, readAsset, writeAsset } from "./assetCache";
 import {
@@ -59,12 +60,12 @@ describe("bulk resource cache", () => {
   it("keeps the catalog prefix that fits and reports a partial plan", async () => {
     vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
-    const first = { ...item, key: "first", bytes: 2_000_000_000 };
+    const first = { ...item, key: "first", bytes: 5_000_000_000 };
     const second = { ...item, key: "second", bytes: 1_000_000_000 };
     const onPlan = vi.fn();
-    const plan = await precache({ scope: "host-cached-resources", items: [first, second], totalBytes: 3_000_000_000 },
+    const plan = await precache({ scope: "host-cached-resources", items: [first, second], totalBytes: 6_000_000_000 },
       new AbortController().signal, vi.fn(), { onPlan });
-    expect(plan).toEqual({ items: 1, bytes: 2_000_000_000, totalItems: 2, totalBytes: 3_000_000_000, partial: true });
+    expect(plan).toEqual({ items: 1, bytes: 5_000_000_000, totalItems: 2, totalBytes: 6_000_000_000, partial: true });
     expect(onPlan).toHaveBeenCalledWith(plan);
     expect(readAsset).toHaveBeenCalledTimes(2);
     expect(readAsset).toHaveBeenCalledWith("first", { pin: true });
@@ -73,8 +74,8 @@ describe("bulk resource cache", () => {
   });
   it("refuses a single resource larger than the cache limit", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
-    await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 2147483649 }], totalBytes: 2147483649 },
-      new AbortController().signal, vi.fn())).rejects.toThrow("超过");
+    await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 5_368_709_121 }], totalBytes: 5_368_709_121 },
+      new AbortController().signal, vi.fn())).rejects.toThrow("超过 5 GiB");
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("counts reclaimable cache bytes when checking the browser storage estimate", async () => {

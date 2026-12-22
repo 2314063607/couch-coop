@@ -73,6 +73,10 @@ describe("persistent resource keys", () => {
 });
 
 describe("cache retention", () => {
+  it("uses a 5 GiB page cache ceiling", () => {
+    expect(cache.cacheLimit).toBe(5 * 1024 * 1024 * 1024);
+  });
+
   it("migrates a version-2 cache and reports its totals", async () => {
     const factory = new IDBFactory();
     vi.stubGlobal("indexedDB", factory);

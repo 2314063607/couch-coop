@@ -28,7 +28,11 @@ type Entry = { bytes: ArrayBuffer; type: string; used: number };
 type SizeEntry = { size: number; used: number; pinned?: boolean };
 type EvictionRow = { key: IDBValidKey; size: number; used: number; pinned: boolean };
 type Totals = { bytes: number; count: number };
-export const cacheLimit = 2 * 1024 * 1024 * 1024;
+// The host's managed caches are capped at 4 GiB; leave the browser ceiling above that so a
+// predownload is not truncated before the host's own catalog ends, while the storage estimate
+// check in precache still enforces the browser's real quota.
+export const cacheLimit = 5 * 1024 * 1024 * 1024;
+export const cacheLimitLabel = `${cacheLimit / (1024 * 1024 * 1024)} GiB`;
 const databaseName = "couchcoop-assets";
 const databaseVersion = 3;
 const totalsKey = "totals";

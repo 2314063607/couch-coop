@@ -1,4 +1,4 @@
-import { assetKey, cacheLimit, cacheStats, readAsset, writeAsset } from "./assetCache";
+import { assetKey, cacheLimit, cacheLimitLabel, cacheStats, readAsset, writeAsset } from "./assetCache";
 import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib/sha256";
 
 export type CatalogItem = { url: string; key: string; bytes: number };
@@ -166,7 +166,7 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
   progress: (done: number, bytes: number) => void, options: PrecacheOptions = {}): Promise<PrecachePlan> {
   const selected = selectCatalogItems(catalog.items);
   if (selected.length === 0 && catalog.items.length > 0)
-    throw new Error("这份资源目录超过 2 GiB 缓存上限，无法保留任何资源");
+    throw new Error(`这份资源目录超过 ${cacheLimitLabel} 缓存上限，无法保留任何资源`);
   const totalBytes = catalog.items.reduce((sum, item) => sum + item.bytes, 0);
   const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0);
   const plan: PrecachePlan = { items: selected.length, bytes: selectedBytes,
@@ -187,7 +187,7 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
     const estimate = await navigator.storage.estimate();
     if (estimate.quota !== undefined && estimate.usage !== undefined) {
       // Our own cache bytes are reclaimable; only the non-cache usage is fixed. Comparing raw quota-usage
-      // rejected every refresh once the 2 GiB cache itself was full.
+      // rejected every refresh once the cache limit itself was full.
       const fixedUsage = Math.max(0, estimate.usage - beforeStats.bytes);
       if (fixedUsage + bytes + missingBytes > estimate.quota) throw new Error("浏览器剩余存储不足，请腾出空间后再下载");
     }

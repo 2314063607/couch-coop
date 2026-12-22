@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./assetCache", () => ({
+  cacheLimit: 5 * 1024 * 1024 * 1024,
+  cacheLimitLabel: "5 GiB",
   cacheStats: mocks.cacheStats,
   cachePersistenceState: mocks.cachePersistenceState,
   requestCachePersistence: mocks.requestCachePersistence,
@@ -34,7 +36,7 @@ describe("CacheDownloadPanel", () => {
   it("shows the current cache size and persistence protection", async () => {
     const wrapper = mount(CacheDownloadPanel);
     await flushPromises();
-    expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 2 GiB");
+    expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 5 GiB");
     expect(wrapper.get('[data-testid="cache-persistence"]').text()).toContain("已启用持久存储保护");
     expect(wrapper.get('[data-testid="clear-cache"]').attributes("disabled")).toBeUndefined();
   });
@@ -52,10 +54,10 @@ describe("CacheDownloadPanel", () => {
 
   it("reports a partial predownload when the catalog exceeds the cache limit", async () => {
     mocks.loadCatalog.mockResolvedValue({ scope: "host-cached-stream-resources",
-      items: [{ url: "/custom/cache/stream/a", key: "sha256/a", bytes: 2_000_000_000 },
-        { url: "/custom/cache/stream/b", key: "sha256/b", bytes: 1_000_000_000 }], totalBytes: 3_000_000_000 });
+      items: [{ url: "/custom/cache/stream/a", key: "sha256/a", bytes: 5_500_000_000 },
+        { url: "/custom/cache/stream/b", key: "sha256/b", bytes: 1_000_000_000 }], totalBytes: 6_500_000_000 });
     mocks.precache.mockImplementation(async (_catalog, _signal, _progress, options) => {
-      const plan = { items: 1, bytes: 2_000_000_000, totalItems: 2, totalBytes: 3_000_000_000, partial: true };
+      const plan = { items: 1, bytes: 5_500_000_000, totalItems: 2, totalBytes: 6_500_000_000, partial: true };
       options?.onPlan?.(plan);
       return plan;
     });
@@ -64,7 +66,7 @@ describe("CacheDownloadPanel", () => {
     const button = wrapper.findAll("button").find(value => value.text() === "预下载新渲染器资源");
     await button!.trigger("click");
     await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toContain("超过 2 GiB 缓存上限");
+    expect(wrapper.get('[role="status"]').text()).toContain("超过 5 GiB 缓存上限");
   });
 
   it("requires confirmation and supports cancelling before clearing the cache", async () => {
@@ -85,7 +87,7 @@ describe("CacheDownloadPanel", () => {
     await wrapper.get('[data-testid="confirm-clear"]').trigger("click");
     await flushPromises();
     expect(mocks.clearAssetCache).toHaveBeenCalledOnce();
-    expect(wrapper.text()).toContain("网页缓存 0.0 MiB / 2 GiB");
+    expect(wrapper.text()).toContain("网页缓存 0.0 MiB / 5 GiB");
     expect(wrapper.get('[role="status"]').text()).toContain("网页资源缓存已清空");
   });
 });
