@@ -222,7 +222,7 @@ export function resolveHermeticArtifactExport(repoRoot: string, candidate: strin
   }
 
   let current = root;
-  for (const part of relative(root, target).split("/")) {
+  for (const part of relative(root, target).split(/[\\/]+/)) {
     if (!part) continue;
     current = join(current, part);
     try {

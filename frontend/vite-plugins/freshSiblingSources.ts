@@ -21,6 +21,7 @@
 // Opt out with COUCHCOOP_NO_SIBLING_SWEEP=1.
 
 import { statSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 
 import type { Plugin, ViteDevServer } from "vite";
 
@@ -32,9 +33,13 @@ export interface FreshSiblingSourcesOptions {
 }
 
 export function freshSiblingSources(options: FreshSiblingSourcesOptions): Plugin {
-  const roots = options.roots;
+  const roots = options.roots.map((root) => resolve(root));
   const intervalMs = options.intervalMs ?? 2000;
-  const isSibling = (file: string) => roots.some((root) => file.startsWith(root));
+  const normalizeFile = (id: string) => resolve(id.split("?")[0].split("#")[0]);
+  const isSibling = (file: string) => roots.some((root) => {
+    const pathFromRoot = relative(root, file);
+    return pathFromRoot === "" || (!pathFromRoot.startsWith("..") && !isAbsolute(pathFromRoot));
+  });
   // file → mtimeMs the currently cached transform was built from. Recorded at TRANSFORM
   // time (not first-sweep time): an edit landing between a file's first transform and
   // its first sweep sighting would otherwise be recorded as the baseline and never
@@ -45,7 +50,7 @@ export function freshSiblingSources(options: FreshSiblingSourcesOptions): Plugin
     name: "couchcoop-fresh-sibling-sources",
     apply: "serve",
     transform(_code, id) {
-      const file = id.split("?")[0].split("#")[0];
+      const file = normalizeFile(id);
       if (!isSibling(file)) return;
       try {
         seen.set(file, statSync(file).mtimeMs);
@@ -79,7 +84,8 @@ export function freshSiblingSources(options: FreshSiblingSourcesOptions): Plugin
         if (sweeping) return;
         sweeping = true;
         try {
-          for (const [file, mods] of server.moduleGraph.fileToModulesMap) {
+          for (const [moduleId, mods] of server.moduleGraph.fileToModulesMap) {
+            const file = normalizeFile(moduleId);
             if (!isSibling(file)) continue;
             let mtime: number;
             try {
@@ -95,7 +101,7 @@ export function freshSiblingSources(options: FreshSiblingSourcesOptions): Plugin
             server.config.logger.warn(
               `[couchcoop] freshness sweep: ${file} changed but the fs watcher missed it — invalidating`
             );
-            server.moduleGraph.onFileChange(file);
+            server.moduleGraph.onFileChange(moduleId);
             for (const mod of mods) {
               // Pushes HMR/full-reload to connected tabs; no-op when hmr is disabled
               // (the onFileChange above already guarantees fresh serves either way).

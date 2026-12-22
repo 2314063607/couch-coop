@@ -35,7 +35,10 @@ class MockWebSocket extends EventTarget {
   }
 
   send(data: string) {
-    this.sent.push(JSON.parse(data));
+    const message = JSON.parse(data);
+    this.sent.push(message);
+    // Keep the mock transport healthy across the long fake-timer join timeout; liveness is not under test here.
+    if (message.type === "ping") this.emit({ type: "pong", t0: message.t0 });
   }
 
   close() {
@@ -280,7 +283,7 @@ describe("MirrorApp join-progress line", () => {
     latest().emit(progressFrame());
     await settle();
 
-    vi.advanceTimersByTime(90_001);
+    vi.advanceTimersByTime(150_001);
     await settle();
 
     expect(line().exists()).toBe(false);

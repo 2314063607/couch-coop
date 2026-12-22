@@ -23,7 +23,8 @@ export default mergeConfig(
     test: {
       exclude: ["e2e/**", "iphone-webkit/**/*.e2e.spec.ts", "node_modules/**", "dist/**"],
       environment: "jsdom",
-      globals: true
+      globals: true,
+      setupFiles: ["./vitest.setup.ts"]
     }
   })
 );

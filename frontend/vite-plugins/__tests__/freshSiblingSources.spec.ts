@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createServer, type ViteDevServer } from "vite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { freshSiblingSources } from "../freshSiblingSources";
 
@@ -70,8 +70,9 @@ describe("freshSiblingSources sweep", () => {
     expect(await transformed(server, file)).toContain("v1");
 
     writeWithFreshMtime(file, "export const marker = \"v2\";\n", base + 5);
-    await sleep(SWEEP_MS * 6);
-    expect(await transformed(server, file)).toContain("v2");
+    await vi.waitFor(async () => {
+      expect(await transformed(server!, file)).toContain("v2");
+    }, { timeout: 2000, interval: 25 });
   });
 
   it("control: without the sweep, the dead watcher serves the edit STALE", async () => {

@@ -16,9 +16,11 @@ import {
 
 describe("iPhone WebKit run policy", () => {
   it("keeps hermetic artifacts inside the invocation's temporary root", () => {
-    expect(assertInternalArtifactPath("/tmp/iphone-run", "/tmp/iphone-run/stage")).toBe("/tmp/iphone-run/stage");
-    expect(() => assertInternalArtifactPath("/tmp/iphone-run", "/tmp/elsewhere")).toThrow(/temporary directory/);
-    expect(() => assertInternalArtifactPath("/tmp/iphone-run", "/tmp/iphone-run")).toThrow(/temporary directory/);
+    const tempRoot = join(tmpdir(), "iphone-run");
+    const stage = join(tempRoot, "stage");
+    expect(assertInternalArtifactPath(tempRoot, stage)).toBe(stage);
+    expect(() => assertInternalArtifactPath(tempRoot, join(tmpdir(), "elsewhere"))).toThrow(/temporary directory/);
+    expect(() => assertInternalArtifactPath(tempRoot, tempRoot)).toThrow(/temporary directory/);
   });
 
   it("allows only the repo-local CI export stage and rejects escapes and symlinks", () => {
@@ -30,7 +32,15 @@ describe("iPhone WebKit run policy", () => {
     expect(() => resolveHermeticArtifactExport(repo, join(repo, "..", "outside"))).toThrow(/may only be/);
 
     mkdirSync(join(repo, "outside"));
-    symlinkSync(join(repo, "outside"), join(repo, ".ci-artifacts"));
+    try {
+      symlinkSync(join(repo, "outside"), join(repo, ".ci-artifacts"), "dir");
+    } catch (error) {
+      // Windows only grants symlink creation to elevated/developer-mode shells. The resolver's symlink
+      // traversal is still exercised on POSIX and on Windows hosts where the fixture can be created.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) return;
+      throw error;
+    }
     expect(() => resolveHermeticArtifactExport(repo, allowed)).toThrow(/symlinked/);
   });
 

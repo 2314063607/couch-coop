@@ -254,14 +254,17 @@ describe("audio transport core: lane coalescing", () => {
   });
 
   it("flushes pending blocks before a Silent stop and never delays seat cues or take blocks", async () => {
+    // Keep the 12 ms coalescing deadline on a fake clock. `settle()` uses real timers and can take longer
+    // than that under a loaded test worker, turning a deterministic ordering check into a race.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const h = harness({ indexKeys: [KEY] });
     h.seatEmit(SNAPSHOT);
     h.sfx(KEY);
-    await settle();
+    await vi.advanceTimersByTimeAsync(0);
     h.renderEmit(laneFrame(1, 0));
     h.sfx(KEY);
     h.sfx(COLD);
-    await settle();
+    await vi.advanceTimersByTimeAsync(0);
     h.renderEmit({ kind: "take-start", keyId: COLD, streamId: 7 });
     h.renderEmit(takeFrame(7, 0, AudioFlags.First));
     // Lane block 1:0 is still held; the cue, take-start and take-block went straight out.
