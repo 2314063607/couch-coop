@@ -43,7 +43,8 @@ public sealed partial class HeadlessClientManager
                 _ => ExpireBrowserReconnectGrace(slot, pending), null,
                 BrowserReconnectGrace, Timeout.InfiniteTimeSpan);
             ConnectionRegistry.Shared.RecordDiagnostic(sessionId, "cleanup",
-                "Healthy game retained for two minutes so this browser can reconnect.");
+                FormattableString.Invariant(
+                    $"Healthy game retained for {BrowserReconnectGrace.TotalMinutes:0} minutes so this browser can reconnect."));
             return true;
         }
     }

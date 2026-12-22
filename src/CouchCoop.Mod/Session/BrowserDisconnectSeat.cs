@@ -21,7 +21,7 @@ public static class BrowserDisconnectSeat
     /// </item>
     /// <item>
     /// <description>
-    /// IN THE LOBBY: retain the live seat for two minutes so a phone screen lock or browser refresh can reconnect
+    /// IN THE LOBBY: retain the live seat for five minutes so a phone screen lock or browser refresh can reconnect
     /// without loading another game. Once a seat has crossed a completed game, the host's explicit shutdown owns it.
     /// </description>
     /// </item>

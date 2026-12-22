@@ -86,7 +86,7 @@ public sealed record BrowserPongEnvelope(
 /// <para>
 /// It exists because a join is the one request that legitimately takes 20-60 seconds (a cold seat spawn), and
 /// until this envelope the browser showed a bare "Joining…" spinner for all of it — byte-identical to the screen
-/// a join that had already died showed for the full 75 s deadline. A player cannot tell "slow" from "dead" from a
+/// a join that had already died showed for the full 120 s deadline. A player cannot tell "slow" from "dead" from a
 /// spinner, so they close the tab, and the field report is "it hangs".
 /// </para>
 /// <para>

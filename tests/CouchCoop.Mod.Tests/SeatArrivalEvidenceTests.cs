@@ -60,7 +60,7 @@ internal static class SeatArrivalEvidenceTests
             ConnectedBrowserCount: 0,
             SeatViewerArrivals: viewerArrivals,
             ElapsedMs: 23_000,
-            DeadlineMs: 75_000);
+            DeadlineMs: 120_000);
 
     private static void TheNetworkPathVerdictRestsOnTheSeatsOwnEvidence()
     {

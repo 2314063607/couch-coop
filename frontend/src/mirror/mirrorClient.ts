@@ -49,9 +49,9 @@ import {
 // RETAINED node map (applying deltas in place) and bumps `state.revision` so the renderer recomputes.
 
 export type MirrorClientStatus = "connecting" | "connected" | "disconnected";
-export const WAKE_PING_TIMEOUT_MS = 3000;
-export const IDLE_PING_INTERVAL_MS = 15_000;
-export const IDLE_PING_TIMEOUT_MS = 6000;
+export const WAKE_PING_TIMEOUT_MS = 10_000;
+export const IDLE_PING_INTERVAL_MS = 30_000;
+export const IDLE_PING_TIMEOUT_MS = 15_000;
 let nextWarmTraceClientId = 0;
 
 // Upstream raw-input replay this (controlling) client sends to the host. Pointer input is COORDINATE-ONLY: a

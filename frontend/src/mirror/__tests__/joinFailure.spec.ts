@@ -16,7 +16,7 @@ import { reproRecorder } from "@/mirror/reproRecorder";
 //   1. the host converts its own throw into `joinRejection: "join-failed"` + `joinRejectionDetail` (the channel
 //      the client already treats as TERMINAL);
 //   2. the client's `action-result` backstop, for a fault nobody remembered to convert;
-//   3. a 90s client-side timeout, for a host that answers NOTHING at all.
+//   3. a 150s client-side timeout, for a host that answers NOTHING at all.
 // Only (1) needs the host to cooperate, which is why (2) and (3) exist.
 
 class MockWebSocket extends EventTarget {
@@ -34,7 +34,11 @@ class MockWebSocket extends EventTarget {
   }
 
   send(data: string) {
-    this.sent.push(JSON.parse(data));
+    const message = JSON.parse(data);
+    this.sent.push(message);
+    // A healthy transport answers the client's liveness probe. The join deadline under test is independent
+    // of that probe, so a silent mock must not turn a long join wait into a half-open-connection reconnect.
+    if (message.type === "ping") this.emit({ type: "pong", t0: message.t0 });
   }
 
   close() {
@@ -264,12 +268,12 @@ describe("MirrorApp join-failure drills", () => {
     expectFormIsBack();
   });
 
-  it("gives the form back after 90s of total silence from the host", async () => {
+  it("gives the form back after 150s of total silence from the host", async () => {
     await tapASeat();
 
-    // 60s is the host's OWN spawn deadline (HeadlessClientManager.WaitForReadyAsync): a cold seat is still
+    // 120s is the host's OWN spawn deadline (HeadlessClientManager.WaitForReadyAsync): a cold seat is still
     // legitimately starting here, and failing it would be the timeout inventing a problem.
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(120_000);
     await settle();
     expect(heading()).toBe("Joining…");
     expect(notice().exists()).toBe(false);
@@ -285,14 +289,14 @@ describe("MirrorApp join-failure drills", () => {
   it("never fires the timeout for a join the host granted late", async () => {
     await tapASeat();
 
-    vi.advanceTimersByTime(59_000); // slow, but inside the host's own deadline
+    vi.advanceTimersByTime(119_000); // slow, but inside the host's own deadline
     await settle();
     latest().emit(sessionMessage({ headlessMirrorPort: 14000 }));
     await settle();
     expect(heading()).toBe("Loading…");
 
-    // Well past 90s from the tap: the disarmed timer must not drag the viewer out of the seat they now hold.
-    vi.advanceTimersByTime(120_000);
+    // Well past 150s from the tap: the disarmed timer must not drag the viewer out of the seat they now hold.
+    vi.advanceTimersByTime(180_000);
     await settle();
     expect(heading()).toBe("Loading…");
     expect(notice().exists()).toBe(false);
@@ -308,7 +312,7 @@ describe("MirrorApp join-failure drills", () => {
     await settle();
     expect(heading()).toBe("Joining…");
 
-    vi.advanceTimersByTime(90_001);
+    vi.advanceTimersByTime(150_001);
     await settle();
     expect(notice().text()).toBe("The host didn't answer — please try again.");
   });

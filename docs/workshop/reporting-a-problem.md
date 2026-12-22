@@ -54,7 +54,7 @@ cited for it.
 | the `couch-coop/seat-logs/slot-N.log` fallback | `HeadlessClientManager.SeatLogPath`, used when per-slot isolation could not be prepared |
 | log lines look like `[INFO] [couchcoop] …` | `CouchCoopLogLine.Format` prepends `[couchcoop]` to the *message*; Godot's logger prepends the severity, so `[couchcoop]` is never first on the line |
 | a log carries a **SteamID64 and the OS user name**, no passwords, no other player's account | Swept the host log and all seven per-slot seat logs on this machine: one unique SteamID64 (the host's own, up to 144 occurrences, in `user://steam/<id>/…`), OS user name in file paths, LAN/VPN-range IPs only. The single `token` match is `PublicKeyToken=null`, a .NET artifact; the heartbeat's per-attempt token is never logged |
-| starting a player's game **can take up to a minute** | `DefaultSeatReadyTimeoutSeconds` = 75.0, and a seat's first contact was measured at 4.1 s idle / 9.9 s with every core busy |
+| starting a player's game **can take up to two minutes** | `DefaultSeatReadyTimeoutSeconds` = 120.0, and a seat's first contact was measured at 4.1 s idle / 9.9 s with every core busy |
 | each seat loads the **same mods as the host** | `SeatCloudSaveIsolationPatch` records that Workshop mod discovery sits behind Steam initialization, so a seat cannot be launched Steam-less without loading a different mod set — which is why seats inherit the host's mods |
 
 **Unconfirmed on real hardware:** the **Windows** per-player log path. It is the same code path resolved

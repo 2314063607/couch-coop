@@ -8,8 +8,8 @@ export type PrecachePlan = { items: number; bytes: number; totalItems: number; t
 export type PrecacheOptions = { onPlan?: (plan: PrecachePlan) => void };
 export const PRECACHE_CONCURRENCY = 2;
 export const PRECACHE_MAX_RETRIES = 2;
-export const PRECACHE_IDLE_TIMEOUT_MS = 15_000;
-export const PRECACHE_REQUEST_TIMEOUT_MS = 30_000;
+export const PRECACHE_IDLE_TIMEOUT_MS = 30_000;
+export const PRECACHE_REQUEST_TIMEOUT_MS = 120_000;
 export const PRECACHE_RETRY_BASE_DELAY_MS = 500;
 export const PRECACHE_RETRY_MAX_DELAY_MS = 4000;
 

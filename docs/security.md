@@ -90,11 +90,11 @@ Current limits:
 | Refresh rate | 4–60 FPS |
 | Inbound WebSocket message | 256 KiB; text only |
 | Individual input envelope / pending queue | 4 KiB / 256 ordered events per connection |
-| HTTP headers / TLS handshake | 32 KiB within 10 seconds / 15 seconds |
+| HTTP headers / TLS handshake | 32 KiB within 30 seconds / 30 seconds |
 | Active HTTP handling | 128 total, 64 per address |
 | Active WebSockets | At least 32; four per supported player when larger |
 | Deferred main-thread ping callbacks | One per connection; 128 per process |
-| Stalled network write | 30 seconds per transmission chunk |
+| Stalled network read or write | 120 seconds per relayed read or transmission chunk |
 | Managed cache / free-space reserve | 4 GiB / 2 GiB |
 | Generated entry | 128 MiB |
 | Retained HTTP arrivals | 128 entries, 30 minutes, 128-character paths |

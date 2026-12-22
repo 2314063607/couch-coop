@@ -5,8 +5,8 @@ using CouchCoop.Mod.Session;
 //
 // WHY THIS IS ITS OWN FILE AND ITS OWN VERB. A player on a Steam Deck reported the mod not working, and the
 // timing half of that is here: the host used to kill a seat after a flat 60s while the phone was still waiting
-// (JOIN_TIMEOUT_MS = 90s in MirrorApp.vue), so a slow-but-healthy start was destroyed by the only participant
-// that could see it. These checks are pure — no IO, no Harmony, no Godot, no port, no game executable — which
+// (the browser ceiling is now 150s in MirrorApp.vue), so a slow-but-healthy start was destroyed by the only
+// participant that could see it. These checks are pure — no IO, no Harmony, no Godot, no port, no game executable — which
 // puts them in the same "safe to run alone" class as the host-guards slice, and they are registered behind
 // `-- seat-timeout` for exactly that reason. They also run in the normal sequence, which reaches them again
 // now that the SIGSEGV a few suites in is fixed (project memory: couch-modtests-segfault-main-sep11) — the
@@ -19,7 +19,7 @@ internal static class SeatReadyTimeoutTests
     // The browser's own ceiling on a silent join — JOIN_TIMEOUT_MS in frontend/src/mirror/MirrorApp.vue.
     // Spelled here rather than imported (different language, different process) so the relationship the host
     // deadline was chosen against is asserted in the one place that would otherwise drift silently.
-    private const double BrowserJoinTimeoutSeconds = 90.0;
+    private const double BrowserJoinTimeoutSeconds = 150.0;
 
     public static async Task RunAsync()
     {
@@ -42,8 +42,8 @@ internal static class SeatReadyTimeoutTests
             "the host gives up before the browser does, so a kill is always narrated to a page still listening");
         Assert(BrowserJoinTimeoutSeconds - seconds >= 10,
             "…with real headroom: the phone's clock starts at its join message, ahead of the host's spawn");
-        Assert(seconds >= 60,
-            "…and a cold seat (20-30s on a desktop, longer on a handheld) is never killed while starting normally");
+        Assert(seconds >= 120,
+            "…and a slow host gets a full two minutes for a cold seat to finish starting");
         Assert(HeadlessClientManager.ParseSeatReadyTimeout(null) == TimeSpan.FromSeconds(seconds),
             "an unset override resolves to that default");
     }
@@ -90,6 +90,8 @@ internal static class SeatReadyTimeoutTests
         var contact = HeadlessClientManager.DefaultSeatContactTimeoutSeconds;
         Assert(contact < HeadlessClientManager.DefaultSeatReadyTimeoutSeconds,
             "a silent seat dies long before a merely slow one would");
+        Assert(contact >= 90,
+            "a slow first contact has ninety seconds before the host treats the seat as silent");
         Assert(HeadlessClientManager.ParseSeatContactTimeout(null) == TimeSpan.FromSeconds(contact),
             "an unset override resolves to that default");
         Assert(HeadlessClientManager.ParseSeatContactTimeout("45") == TimeSpan.FromSeconds(45),

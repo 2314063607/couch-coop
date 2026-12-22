@@ -525,12 +525,12 @@ describe("MirrorApp — join state in the page URL", () => {
     host.emit(sessionMessage({ screen: mpCharSelect, hostAccess: unavailable }));
     await settle();
     const requestId = host.sentOfType("join")[0].requestId;
-    await vi.advanceTimersByTimeAsync(90_000);
+    await vi.advanceTimersByTimeAsync(150_000);
     await settle();
     expect(window.location.search).toBe("");
     assertNoPrivacy();
     expect((app!.get('input').element as HTMLInputElement).value).toBe("Alice");
-    host.emit({ type: "join-progress", requestId, stage: "starting", elapsedMs: 90_001 });
+    host.emit({ type: "join-progress", requestId, stage: "starting", elapsedMs: 150_001 });
     host.emit(sessionMessage({ requestId, headlessMirrorPort: 14000 }));
     await settle();
     expect(latest()).toBe(host);

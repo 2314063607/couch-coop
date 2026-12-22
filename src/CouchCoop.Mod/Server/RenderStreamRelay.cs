@@ -10,7 +10,7 @@ namespace CouchCoop.Mod.Server;
 /// <summary>One bounded HTTP response, or a validated WebSocket upgrade, preserving the browser's wire bytes.</summary>
 internal static class RenderStreamRelay
 {
-    internal static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(120);
 
     /// <summary>
     /// The relay's socket to the capture hub. Viewer acks are a few hundred bytes each; with Nagle on, the kernel

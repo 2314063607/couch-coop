@@ -16,7 +16,7 @@ namespace CouchCoop.Mod.Server;
 /// </summary>
 public sealed class SecureBrowserListener
 {
-    public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(30);
     public const string UnavailableCode = "secure-listener-unavailable";
 
     private readonly Action<string> _log;

@@ -208,8 +208,8 @@ describe("idle connection validation", () => {
   });
 
   it("closes a half-open connection when the idle ping gets no inbound reply", () => {
-    expect(IDLE_PING_INTERVAL_MS).toBe(15_000);
-    expect(IDLE_PING_TIMEOUT_MS).toBe(6_000);
+    expect(IDLE_PING_INTERVAL_MS).toBe(30_000);
+    expect(IDLE_PING_TIMEOUT_MS).toBe(15_000);
     const { client, socket, changed } = connect();
     socket.open();
     changed.mockClear();

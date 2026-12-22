@@ -8,7 +8,7 @@ public sealed class CouchCoopHttpRequest
 {
     public const int MaxHeaderBytes = 32 * 1024;
     internal const int HeaderReadChunkBytes = 4 * 1024;
-    public static readonly TimeSpan HeaderReadTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan HeaderReadTimeout = TimeSpan.FromSeconds(30);
     private readonly IReadOnlyDictionary<string, string> _queryValues;
 
     private CouchCoopHttpRequest(

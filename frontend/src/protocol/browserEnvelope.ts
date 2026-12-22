@@ -372,7 +372,7 @@ export type BrowserEnvelope =
  *
  * A cold seat spawn legitimately takes 20-60s and the host awaits it inline, so between the `join` and its reply
  * the screen used to show a bare "Joining…" spinner — the same screen a join that had already died showed for the
- * full 75s deadline. This envelope is the host reading its own connection registry out loud, about once a second
+ * full 120s deadline. This envelope is the host reading its own connection registry out loud, about once a second
  * and only while something changes.
  *
  * Deliberately NOT part of `BrowserEnvelope` / `parseBrowserEnvelopeValue`: that union is the request/reply

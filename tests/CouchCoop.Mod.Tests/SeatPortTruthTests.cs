@@ -8,7 +8,7 @@ namespace CouchCoop.Mod.Tests;
 
 /// <summary>
 /// The seat-port truth round: a seat's browser port is either genuinely free before we spawn into it, or the
-/// join says which of four things is wrong — instead of burning 75 seconds and blaming the seat's listener.
+/// join says which of four things is wrong — instead of burning 120 seconds and blaming the seat's listener.
 /// </summary>
 /// <remarks>
 /// The measured defect these pin (real game + real phone): anything already holding
@@ -422,7 +422,7 @@ internal static class SeatPortTruthTests
             ConnectedBrowserCount: browsers,
             SeatViewerArrivals: viewerArrivals,
             ElapsedMs: 23_000,
-            DeadlineMs: 75_000);
+            DeadlineMs: 120_000);
 
     private static void TheFourCausesReadDifferently()
     {
@@ -459,7 +459,7 @@ internal static class SeatPortTruthTests
         var starting = SeatReadinessVerdict.Describe(Facts(reportedPort: 0, phase: null, fresh: false));
         Assert(starting.Cause == SeatReadinessCause.StillStarting, "a seat that has not reported yet is simply starting");
         Assert(starting.Detail.Contains("still starting", StringComparison.Ordinal)
-                && starting.Detail.Contains("waited 23 of 75 seconds", StringComparison.Ordinal),
+                && starting.Detail.Contains("waited 23 of 120 seconds", StringComparison.Ordinal),
             "the still-starting message says what it is doing and how long it has been doing it");
 
         // THE regression: the two causes that used to print byte-identical text.

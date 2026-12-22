@@ -21,7 +21,7 @@ internal static class HttpResponseWriter
             {
                 ["Cache-Control"] = "public, max-age=2592000, immutable"
             }, cancellationToken);
-    internal static readonly TimeSpan NetworkWriteTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan NetworkWriteTimeout = TimeSpan.FromSeconds(120);
     public static Task WriteBytesAsync(
         Stream stream,
         int statusCode,
@@ -252,7 +252,7 @@ internal static class HttpResponseWriter
         else if (policy is not null)
         {
             builder.Append("Connection: ").Append(policy.Reusable ? "keep-alive" : "close").Append("\r\n");
-            if (policy.Reusable) builder.Append("Keep-Alive: timeout=10, max=64\r\n");
+            if (policy.Reusable) builder.Append("Keep-Alive: timeout=30, max=64\r\n");
         }
         builder.Append("\r\n");
         await WriteWithDeadlineAsync(stream, Encoding.ASCII.GetBytes(builder.ToString()), cancellationToken).ConfigureAwait(false);

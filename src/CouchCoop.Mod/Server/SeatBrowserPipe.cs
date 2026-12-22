@@ -29,7 +29,7 @@ internal sealed class SeatBrowserPipe : IAsyncDisposable
     internal const int MaxNamesBytes = 64 * 1024;
     private const string NamesKind = "names";
     private const int MaxUpgradeStatusBytes = 1024;
-    private static readonly TimeSpan UpgradeResponseTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan UpgradeResponseTimeout = TimeSpan.FromSeconds(120);
     private readonly string _name;
     private readonly string _token;
     private readonly Func<Stream, bool, IPAddress, CancellationToken, Task> _serve;
@@ -415,7 +415,7 @@ internal sealed class SeatBrowserPipe : IAsyncDisposable
 }
 
 internal sealed class SeatRelayResponseTimeoutException()
-    : TimeoutException("The seat did not answer the WebSocket upgrade within 30 seconds.");
+    : TimeoutException("The seat did not answer the WebSocket upgrade within 120 seconds.");
 
 internal sealed class SeatRelayUpgradeRejectedException(string status)
     : IOException($"The seat refused the WebSocket upgrade: {status}");

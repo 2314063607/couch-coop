@@ -10,7 +10,7 @@ namespace CouchCoop.Mod.Server;
 /// <para>
 /// WHY: a cold seat spawn legitimately takes 20-60 seconds, and the host waits for it INLINE inside the join
 /// handler — so between the `join` message and its reply the browser has nothing to show but a spinner. A join
-/// that has already died shows exactly the same spinner for the full 75 s deadline, which is why the field report
+/// that has already died shows exactly the same spinner for the full 120 s deadline, which is why the field report
 /// for a slow-but-healthy join is "it hangs". The host already knows the answer: the connection registry tracks
 /// this attempt's stage, step and elapsed time. This just carries it across.
 /// </para>

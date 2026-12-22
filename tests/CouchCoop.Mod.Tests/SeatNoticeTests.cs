@@ -147,7 +147,7 @@ internal static class SeatNoticeTests
 
         // The number itself. Long enough to cover a redirect handoff an order of magnitude over; short enough to
         // land inside the "this can take up to a minute" the join screen already promised, and well under the
-        // host's own 75 s seat deadline.
+        // host's own 120 s seat deadline.
         Assert(delay >= TimeSpan.FromSeconds(10) && delay <= TimeSpan.FromSeconds(30),
             $"the settling delay covers the redirect handoff without outlasting the player (was: {delay})");
     }
@@ -354,7 +354,7 @@ internal static class SeatNoticeTests
             ConnectedBrowserCount: 0,
             SeatViewerArrivals: null,
             ElapsedMs: 4_000,
-            DeadlineMs: 75_000);
+            DeadlineMs: 120_000);
 
     /// <summary>The seat bound a port that is not the one the browser was handed.</summary>
     private static SeatReadinessFacts PortConflict()

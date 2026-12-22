@@ -135,6 +135,8 @@ internal static class NetworkHardeningTests
 
     private static async Task IncompleteNetworkHeaderTimesOutAsync()
     {
+        Assert(CouchCoopHttpRequest.HeaderReadTimeout == TimeSpan.FromSeconds(30),
+            "the production HTTP header deadline tolerates a slow network");
         using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         using var client = new System.Net.Sockets.TcpClient();
@@ -144,12 +146,15 @@ internal static class NetworkHardeningTests
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await CouchCoopHttpRequest.TryReadAsync(accepted.GetStream()).WaitAsync(TimeSpan.FromSeconds(13));
+            await CouchCoopHttpRequest.TryReadWithPrefixAsync(
+                accepted.GetStream(), ArrayPool<byte>.Shared, TimeSpan.FromMilliseconds(250))
+                .WaitAsync(TimeSpan.FromSeconds(2));
             throw new Exception("incomplete network headers were accepted");
         }
         catch (HttpHeaderTimeoutException)
         {
-            Assert(elapsed.Elapsed >= TimeSpan.FromSeconds(9), "the HTTP deadline permits a normal header to complete");
+            Assert(elapsed.Elapsed >= TimeSpan.FromMilliseconds(200),
+                "an incomplete network header still times out under the production reader");
         }
     }
 

@@ -108,7 +108,7 @@ const props = withDefaults(defineProps<{
   presentationReady: true,
   negotiated: false,
   hiddenDisposeMs: RENDER_STREAM_HIDDEN_DISPOSE_MS,
-  refreshTimeoutMs: 10_000
+  refreshTimeoutMs: 30_000
 });
 
 const emit = defineEmits<{

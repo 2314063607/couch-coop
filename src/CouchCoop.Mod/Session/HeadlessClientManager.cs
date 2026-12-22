@@ -28,9 +28,9 @@ public sealed partial class HeadlessClientManager : IDisposable
     private const ulong BaseNetId = 1000UL;
 
     // A screen lock or refresh should not cold-start a new copy of the game. Keep the lobby seat for a short
-    // return to the phone; a player who leaves a fresh lobby frees their slot within two minutes. Run seats and
+    // return to the phone; a player who leaves a fresh lobby frees their slot within five minutes. Run seats and
     // seats retained after a completed game stay until the host closes them or the host process exits.
-    internal static readonly TimeSpan BrowserReconnectGrace = TimeSpan.FromMinutes(2);
+    internal static readonly TimeSpan BrowserReconnectGrace = TimeSpan.FromMinutes(5);
 
     // How long to wait for a SIGTERM'd headless to exit on its own (ENet leave + teardown) before
     // escalating to SIGKILL. Generous enough to let an ENet disconnect packet flush to the host,
@@ -52,7 +52,7 @@ public sealed partial class HeadlessClientManager : IDisposable
     /// Default time for a new seat to become ready. Leave room within the browser's join timeout
     /// for allocation and launch before the wait starts and for the failure to reach the browser afterward.
     /// </summary>
-    internal const double DefaultSeatReadyTimeoutSeconds = 75.0;
+    internal const double DefaultSeatReadyTimeoutSeconds = 120.0;
 
     /// <summary>
     /// Bounds deadline overrides to prevent accidental immediate kills or excessive waits.
@@ -71,7 +71,7 @@ public sealed partial class HeadlessClientManager : IDisposable
     /// The early hello precedes asset preload. Stopping a silent seat limits potential cloud writes,
     /// and <see cref="HostProfileBackup"/> provides a separate best-effort safeguard before launch.
     /// </summary>
-    internal const double DefaultSeatContactTimeoutSeconds = 60.0;
+    internal const double DefaultSeatContactTimeoutSeconds = 90.0;
 
     /// <summary>
     /// The connection issue a seat that loaded a different CouchCoop build than its host is reported as.
