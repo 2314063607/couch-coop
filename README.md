@@ -2,6 +2,8 @@
 
 Turn phones, tablets, and laptops on your local network into browser-based clients for Slay the Spire 2 multiplayer. The host installs the mod; everyone else joins by scanning a QR code, with no client installation required.
 
+本定制版与原项目的差异见 [本项目改动说明](CUSTOM_CHANGES.md)。
+
 > [!WARNING]
 > **Beta:** The core game loop is playable, but some screens and actions still have bugs, visual differences, UX rough edges, or performance issues.
 
