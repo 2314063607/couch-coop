@@ -1,5 +1,6 @@
 using CouchCoop.Mod.Runtime;
 using Godot;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using System.Text.Json;
 using Spirectl.Sts2.Embedding;
 
@@ -12,12 +13,14 @@ public sealed class CouchCoopStreamTweenAnnouncer
     private static class EngineState
     {
         internal static readonly CouchCoopStreamTweenAnnouncer Shared = new(
-            EmbeddableTweenScheduleHub.Shared.Subscribe, new GodotRenderStreamCapture(), CouchCoopLog.Info);
+            EmbeddableTweenScheduleHub.Shared.Subscribe, new GodotRenderStreamCapture(), CouchCoopLog.Info,
+            isEndTurn: id => GodotObject.InstanceFromId(id) is NEndTurnButton);
     }
     private readonly Func<Action<TweenSchedule>, Action<TweenEnd>, IDisposable> _subscribe;
     private readonly IRenderStreamTweenCapture _capture;
     private readonly Action<string> _log;
     private readonly Func<ulong, ulong?> _resolveMaterial;
+    private readonly Func<ulong, bool>? _isEndTurn;
     private readonly HashSet<long> _announced = [];
     private readonly Dictionary<string, long> _unsupported = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _hostOnly = new(StringComparer.Ordinal);
@@ -29,8 +32,9 @@ public sealed class CouchCoopStreamTweenAnnouncer
 
     internal CouchCoopStreamTweenAnnouncer(
         Func<Action<TweenSchedule>, Action<TweenEnd>, IDisposable> subscribe,
-        IRenderStreamTweenCapture capture, Action<string> log, Func<ulong, ulong?>? resolveMaterial = null)
-        => (_subscribe, _capture, _log, _resolveMaterial) = (subscribe, capture, log, resolveMaterial ?? ResolveMaterial);
+        IRenderStreamTweenCapture capture, Action<string> log, Func<ulong, ulong?>? resolveMaterial = null,
+        Func<ulong, bool>? isEndTurn = null)
+        => (_subscribe, _capture, _log, _resolveMaterial, _isEndTurn) = (subscribe, capture, log, resolveMaterial ?? ResolveMaterial, isEndTurn);
 
     internal static void SetArmed(bool armed)
     {
@@ -105,9 +109,13 @@ public sealed class CouchCoopStreamTweenAnnouncer
         List<IReadOnlyDictionary<string, object>>? steps = null, materialSteps = null;
         ulong? materialId = null;
         var materialResolved = false;
+        bool? endTurn = null;
         foreach (var step in schedule.Steps)
         {
-            if (step.Property == "amount" || step.Property.StartsWith("offset_", StringComparison.Ordinal))
+            // Let the captured position win even if a browser missed the reversal of a hide animation.
+            if ((!schedule.IsNode2D && step.Property is "position" or "position:x" or "position:y"
+                    && (endTurn ??= _isEndTurn?.Invoke(schedule.ObjectId) == true))
+                || step.Property == "amount" || step.Property.StartsWith("offset_", StringComparison.Ordinal))
             {
                 _hostOnly[step.Property] = _hostOnly.GetValueOrDefault(step.Property) + 1;
                 continue;

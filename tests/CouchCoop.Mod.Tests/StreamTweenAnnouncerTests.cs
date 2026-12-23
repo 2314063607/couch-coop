@@ -14,6 +14,7 @@ internal static class StreamTweenAnnouncerTests
         AnyPageGating();
         DictionaryShapeAndExplicitFrom();
         HandHolderSchedules();
+        EndTurnUsesCapturedPosition();
         FinishedRetiresWithoutCancel();
         OtherEndsCancel();
         UnknownEndsAreSilent();
@@ -33,13 +34,28 @@ internal static class StreamTweenAnnouncerTests
         CaptureCountersLoggedOnce();
         MissingCaptureCountersAreUnavailable();
         FailedCaptureCountersAreUnavailable();
-        Console.WriteLine("stream tweens: ok (23 cases)");
+        Console.WriteLine("stream tweens: ok (24 cases)");
     }
 
     private static TweenSchedule Schedule(long id = 9007199254740993, string property = "position:x",
         IReadOnlyList<double>? from = null, bool relative = false, int loops = 1)
         => new(id, 42, 123456789, true, loops,
             [new(property, [50], from, 125, 300, 7, 2, relative)]);
+
+    private static void EndTurnUsesCapturedPosition()
+    {
+        var source = new Source();
+        var capture = new Capture();
+        var announcer = new CouchCoopStreamTweenAnnouncer(source.Subscribe, capture, _ => { }, isEndTurn: id => id == 42);
+        announcer.UpdateArmed(true);
+        announcer.UpdateDesired(true);
+        foreach (var key in new[] { "position", "position:x", "position:y" })
+            source.Emit(Schedule(property: key) with { IsNode2D = false });
+        Assert(capture.Begins.Count == 0, "the client cannot replay a stale end-turn position");
+        source.Emit(Schedule(1) with { IsNode2D = false, ObjectId = 43 });
+        source.Emit(Schedule(3, "modulate:a") with { IsNode2D = false });
+        Assert(capture.Begins.Count == 2, "other controls and fades still replay");
+    }
 
     private static void GatingHasZeroCaptureWork()
     {

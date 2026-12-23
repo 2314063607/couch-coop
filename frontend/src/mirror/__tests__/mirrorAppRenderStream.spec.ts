@@ -2821,6 +2821,40 @@ describe("MirrorApp — switching renderers with a mirror on screen", () => {
     expect(seat.ofType("renderer").map(m => m.renderer)).toEqual(["stream", "mirror"]);
   });
 
+  it("rebuilds a missing picture without leaving the seat or changing renderer", async () => {
+    const seat = await showMirror();
+    await startStream(seat);
+    fail({ kind: "streaming", firstFrame: true });
+    await settle();
+    const old = fake.clients[0];
+    await app!.get('[data-testid="stream-redraw"]').trigger("click");
+    await settle();
+    expect(old.disposed).toBe(true);
+    expect(fake.clients).toHaveLength(2);
+    expect(fake.clients[1].options.canvas).not.toBe(old.options.canvas);
+    expect(renderStreamContext.firstFrame).toBe(false);
+    fail({ kind: "streaming", firstFrame: true });
+    await settle();
+    expect(renderStreamContext.firstFrame).toBe(true);
+    expect(seat.ofType("renderer").map(m => m.renderer)).toEqual(["stream"]);
+  });
+
+  it("returns to mirror if the stream end refresh reply never arrives", async () => {
+    const seat = await showMirror();
+    await startStream(seat);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fail({ kind: "ended" });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(renderStreamContext.stopped).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.stopped).toBe("stream session refresh timed out");
+      expect(seat.ofType("renderer").map(m => m.renderer)).toEqual(["stream", "mirror"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels a pending end on disconnect without choosing mirror", async () => {
     const seat = await showMirror();
     await startStream(seat);

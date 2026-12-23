@@ -115,6 +115,7 @@
   "settings.newRendererSwitching": "Wird umgeschaltet…",
   "settings.newRendererFailed": "Der neue Renderer konnte nicht gestartet werden.",
   "settings.newRendererAppliesOnJoin": "Gilt beim Beitreten: Dein Spieler startet mit dem neuen Renderer.",
+  "settings.redrawStream": "Spielansicht aktualisieren",
   "settings.newRendererStopped": "Neuer Renderer angehalten: {reason}",
   "settings.newRendererNoCapture": "Dieser Host ist nicht zum Streamen des neuen Renderers eingerichtet.",
   "settings.newRendererGameUnsupported": "Der neue Renderer unterstützt diese Spielversion noch nicht.",

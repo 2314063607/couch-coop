@@ -154,6 +154,17 @@ export function useMirrorRenderer(options: {
     client: MirrorClient; request: object; requestId: string; endpoint: string; epoch: number | undefined; reason: string;
   } | null>(null);
   let streamEndSequence = 0;
+  // A lost session reply must not leave the stage unmounted indefinitely.
+  watch(streamEndPending, (pending, _, cleanup) => {
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      cancelStaleStreamEnd();
+      if (streamEndPending.value !== pending || options.unmounted) return;
+      streamEndPending.value = null;
+      onRenderStreamFailed("stream session refresh timed out");
+    }, 30_000);
+    cleanup(() => clearTimeout(timer));
+  }, { flush: "sync" });
   function cancelStaleStreamEnd(): void {
     const pending = streamEndPending.value;
     if (pending && (pending.client !== options.activeClient || options.activeClient.status !== "connected"
@@ -330,6 +341,11 @@ export function useMirrorRenderer(options: {
   // Retire a pending chunk load as soon as its stage is no longer wanted. A late rejection or timeout must not
   // turn an intentional switch back into a sticky failure.
   watch(showStream, (on) => { if (!on) stageAttempt.value += 1; }, { flush: "sync" });
+  watch(() => renderStreamContext.redrawRequest, () => {
+    if (!showStream.value || !renderStreamContext.firstFrame) return;
+    onStreamFrameReset();
+    stageAttempt.value += 1;
+  });
   const hostAccess = computed(() => joinSession.value?.hostAccess);
   const hostAccessBlocked = computed(() => !hostAccess.value?.allowed);
   // Watch intent can request restoration while scene admission waits for a settled mirror presentation.

@@ -115,6 +115,7 @@
   "settings.newRendererSwitching": "Alternando…",
   "settings.newRendererFailed": "Não foi possível iniciar o novo renderizador.",
   "settings.newRendererAppliesOnJoin": "Vale ao entrar: seu jogador começa com o novo renderizador.",
+  "settings.redrawStream": "Atualizar tela do jogo",
   "settings.newRendererStopped": "O novo renderizador parou: {reason}",
   "settings.newRendererNoCapture": "Este host não está configurado para transmitir o novo renderizador.",
   "settings.newRendererGameUnsupported": "O novo renderizador ainda não é compatível com esta versão do jogo.",

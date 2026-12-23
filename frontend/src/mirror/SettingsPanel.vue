@@ -554,6 +554,10 @@ onBeforeUnmount(() => setHelpListeners(false));
           </label>
           <SettingsHelpTip v-bind="help('newRenderer', t('settings.newRenderer'))" />
         </div>
+        <button v-if="streamActive && renderStreamContext.firstFrame" type="button"
+          class="settings-preset" data-testid="stream-redraw" @click="renderStreamContext.redrawRequest++">
+          {{ t('settings.redrawStream') }}
+        </button>
         <p v-if="newRendererReason" class="settings-note" role="status" data-testid="mirror-renderer-reason">{{ newRendererReason }}</p>
         <p v-if="newRendererStopped" role="status" data-testid="mirror-renderer-stopped">
           {{ t('settings.newRendererStopped', { reason: newRendererStopped }) }}

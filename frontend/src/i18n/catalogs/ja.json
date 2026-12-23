@@ -115,6 +115,7 @@
   "settings.newRendererSwitching": "切り替え中…",
   "settings.newRendererFailed": "新しいレンダラーを起動できませんでした。",
   "settings.newRendererAppliesOnJoin": "参加したときに適用されます。プレイヤーは新しいレンダラーで起動します。",
+  "settings.redrawStream": "????????",
   "settings.newRendererStopped": "新しいレンダラーが停止しました：{reason}",
   "settings.newRendererNoCapture": "このホストは新しいレンダラーを配信するように設定されていません。",
   "settings.newRendererGameUnsupported": "新レンダラーはこのゲームバージョンにまだ対応していません。",

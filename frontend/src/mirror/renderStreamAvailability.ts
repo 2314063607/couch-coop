@@ -250,6 +250,7 @@ export const renderStreamContext = reactive({
   /** An explicit switch off takes effect while the seat withdraws its descriptor. */
   returningToMirror: false,
   retryRequest: 0,
+  redrawRequest: 0,
   coreLoadFailed: false,
   /** Why the stream stopped this session ("New renderer stopped: {reason}"), or null. */
   stopped: null as string | null,

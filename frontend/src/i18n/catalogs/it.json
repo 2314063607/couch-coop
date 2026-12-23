@@ -115,6 +115,7 @@
   "settings.newRendererSwitching": "Cambio in corso…",
   "settings.newRendererFailed": "Impossibile avviare il nuovo renderer.",
   "settings.newRendererAppliesOnJoin": "Si applica quando entri: il tuo giocatore parte con il nuovo renderer.",
+  "settings.redrawStream": "Aggiorna schermata di gioco",
   "settings.newRendererStopped": "Nuovo renderer interrotto: {reason}",
   "settings.newRendererNoCapture": "Questo host non è configurato per trasmettere il nuovo renderer.",
   "settings.newRendererGameUnsupported": "Il nuovo renderer non supporta ancora questa versione del gioco.",
