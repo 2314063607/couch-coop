@@ -50,6 +50,13 @@ if (args is [MultiplayerNameStoreTests.ReadChildVerb, ..])
     return;
 }
 
+if (args is ["host-network", ..])
+{
+    HostNetworkMonitorTests.Run();
+    await BrowserServerRouteTests.RunHostNetworkAsync();
+    return;
+}
+
 if (args is ["custom-render-relay", ..])
 {
     await CustomStreamRelayCacheTests.RunAsync();
@@ -1252,6 +1259,8 @@ await RunGroupAsync(CustomPrewarmTests.RunAsync);
 await RunGroupAsync(CustomAssetCatalogTests.RunAsync);
 await RunGroupAsync(CustomStreamRelayCacheTests.RunAsync);
 RunGroup(CouchCoopModHelperTests.Run);
+RunGroup(HostNetworkMonitorTests.Run);
+await RunGroupAsync(BrowserServerRouteTests.RunHostNetworkAsync);
 RunGroup(SpirectlEmbeddedAssemblyBoundaryTests.Run);
 // The one-owner guard for the `[couchcoop]` log prefix. FIRST among the pure suites on purpose: it is
 // the check most likely to be defeated by where it sits — everything from HeadlessAudioMuteTargetsTests down

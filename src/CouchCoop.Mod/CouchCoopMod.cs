@@ -1167,6 +1167,7 @@ public static class CouchCoopMod
         try
         {
             CouchCoopQrHostPanelController.Initialize();
+            Custom.HostNetworkOverlay.Install();
         }
         catch (Exception exception)
         {

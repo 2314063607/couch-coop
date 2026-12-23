@@ -1,3 +1,5 @@
+import { attachHostNetworkReporter } from "@/custom/hostNetworkReporter";
+import { hostNetworkTotals } from "@/custom/traffic";
 import {
   applySceneDelta,
   createMirrorState,
@@ -447,6 +449,9 @@ export function connectMirrorClient(options: {
         options.trailDrive === true)
   );
 
+  const stopHostNetworkReporter = options.url === undefined
+    ? attachHostNetworkReporter(socket, hostNetworkTotals) : () => {};
+
   // REPRO RECORDER (reproRecorder.ts) — the OUTGOING tap. Every tap lives inside `connectMirrorClient`, which is
   // what makes this complete without any registration machinery: a session can run through several clients (the
   // host socket, a headless redirect, a reconnect ladder — see MirrorApp's `allClients`) and each one is tapped
@@ -620,6 +625,7 @@ export function connectMirrorClient(options: {
   }
 
   function finishConnection(): void {
+    stopHostNetworkReporter();
     closed = true;
     clearHandTargets();
     stopWakeChecks();
@@ -1319,6 +1325,7 @@ export function connectMirrorClient(options: {
   });
 
   function close() {
+    stopHostNetworkReporter();
     closed = true;
     clearHandTargets();
     stopWakeChecks();

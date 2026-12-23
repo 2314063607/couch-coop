@@ -286,6 +286,13 @@ public sealed partial class CouchCoopWebSocketConnection
                     continue;
                 }
 
+                if (string.Equals(type, "network-report", StringComparison.Ordinal))
+                {
+                    if (!_isHeadlessClient)
+                        Custom.HostNetworkMonitor.Shared.Report(_id, _viewerName, document.RootElement);
+                    continue;
+                }
+
                 if (string.Equals(type, "settings", StringComparison.Ordinal))
                 {
                     // Browser Settings panel → toggle THIS GAME PROCESS's optimization levers at runtime. Which

@@ -3,11 +3,18 @@ import { installNetwork, type TrafficDelta } from "./network";
 import { trafficChannel } from "./channel";
 
 const empty = () => ({ http: 0, received: 0, sent: 0, saved: 0, hits: 0, compressed: 0 });
+// Independent of the player's Reset Statistics button; includes the renderer worker's deltas.
+const lifetime = { http: 0, received: 0, sent: 0 };
+export const hostNetworkTotals = () => ({ ...lifetime });
 let previous = empty();
 try { previous = { ...previous, ...JSON.parse(sessionStorage.getItem("couchcoop-traffic") ?? "{}") }; } catch {}
 export const traffic = reactive(previous);
 let queued = false;
 function record(delta: TrafficDelta): void {
+  for (const key of ["http", "received", "sent"] as const) {
+    const value = delta[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) lifetime[key] += value;
+  }
   for (const key of Object.keys(traffic) as (keyof typeof traffic)[]) traffic[key] += delta[key] ?? 0;
   if (!queued) {
     queued = true;

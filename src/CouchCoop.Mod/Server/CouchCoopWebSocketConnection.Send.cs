@@ -15,6 +15,7 @@ public sealed partial class CouchCoopWebSocketConnection
     private BrowserEnvelope WithRenderStream(BrowserEnvelope envelope)
     {
         if (!string.Equals(envelope.Type, "session", StringComparison.Ordinal)) return envelope;
+        envelope = envelope with { HostNetworkMonitor = _isHeadlessClient ? null : true };
         if (!_isHeadlessClient) envelope = WithRenderStreamLan(envelope);
         if (!IsSelfRenderStreamPage) return envelope with { RenderStream = null, RendererState = null };
         // Read the input fence before the descriptor so an older snapshot cannot carry a newer revision.

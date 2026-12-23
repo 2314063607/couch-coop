@@ -538,6 +538,7 @@ public sealed partial class CouchCoopWebSocketConnection
             lock (_actionLock) actionDrain = _actionPumpTask;
             try { await actionDrain.ConfigureAwait(false); } catch { }
             _connections.TryRemove(_id, out _);
+            if (!_isHeadlessClient) HostNetworkMonitor.Shared.Disconnect(_id);
             // Give the streaming count back BEFORE the connection count so the server sees a consistent
             // (streaming <= mirror) pair on every RefreshObserversLocked pass. Idempotent: a connection that was
             // already gated off (or never streamed) reports nothing.
