@@ -59,9 +59,11 @@ internal static class HeadlessSeatPortGuard
         for (var port = preferredPort; port <= ushort.MaxValue; port++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var listener = new TcpListener(bindAddress, port);
+            var listener = new TcpListener(bindAddress.Equals(IPAddress.Any) && Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : bindAddress, port);
             try
             {
+                if (listener.Server.AddressFamily == AddressFamily.InterNetworkV6)
+                    listener.Server.DualMode = true;
                 listener.Start();
                 return listener;
             }

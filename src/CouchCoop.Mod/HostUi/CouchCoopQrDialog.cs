@@ -152,6 +152,17 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _qr.MouseFilter = MouseFilterEnum.Stop;
 
         ConfigureLabel(_url, HorizontalAlignment.Center, CouchCoopGameUiTheme.ButtonFontColor);
+        _url.MouseFilter = MouseFilterEnum.Stop;
+        _url.MouseDefaultCursorShape = CursorShape.PointingHand;
+        _url.GuiInput += input =>
+        {
+            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }
+                && _copy.Visible && !_select.IsOpen && !_methodSelect.IsOpen)
+            {
+                _copy.OnPressed();
+                _url.AcceptEvent();
+            }
+        };
         ConfigureLabel(_notice, HorizontalAlignment.Center, new Color(1f, 0.79f, 0.35f, 1f));
         _notice.Visible = false;
 
@@ -361,7 +372,18 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
             // starts, which can easily be after this dialog was first constructed.
             CouchCoopHostUiNotices.MdnsRowTrusted(),
             secureOriginEnabled: SecureOriginCertificates.Enabled,
-            directIpHttps: snapshot.DirectIpHttps);
+            directIpHttps: snapshot.DirectIpHttps).ToList();
+
+        if (snapshot.ListenerBaseUri is { } listener)
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up))
+            foreach (var address in nic.GetIPProperties().UnicastAddresses.Select(a => a.Address)
+                .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                    && !a.IsIPv6LinkLocal && !a.IsIPv6Multicast && !a.IsIPv6SiteLocal
+                    && !System.Net.IPAddress.IsLoopback(a) && !a.Equals(System.Net.IPAddress.IPv6Any)))
+                options.Add(new QrHostOption(address.ToString(), listener.Port, QrHostOptionKind.Interface, null));
+        }
 
         // Keep the player's pick across a reopen when it is still on offer (so re-scanning after a
         // failed attempt does not silently switch them back to the default), falling back to the pick

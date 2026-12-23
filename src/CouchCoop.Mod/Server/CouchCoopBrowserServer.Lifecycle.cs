@@ -26,13 +26,15 @@ public sealed partial class CouchCoopBrowserServer
         for (var port = preferredPort; port <= ushort.MaxValue; port++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var listener = new TcpListener(_bindAddress, port);
+            var listener = new TcpListener(_bindAddress.Equals(IPAddress.Any) && Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : _bindAddress, port);
             try
             {
+                if (listener.Server.AddressFamily == AddressFamily.InterNetworkV6)
+                    listener.Server.DualMode = true;
                 listener.Start();
                 _listener = listener;
                 _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                BaseUri = new Uri($"http://{_bindAddress}:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+                BaseUri = new UriBuilder(Uri.UriSchemeHttp, _bindAddress.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port).Uri;
                 // …and say which port we actually WALKED TO. `preferredPort` is a preference — the loop above is
                 // the whole reason — so a launcher that only knows the instance name has no other way to find us.
                 BrowserPortFile.Publish(BaseUri.Port);

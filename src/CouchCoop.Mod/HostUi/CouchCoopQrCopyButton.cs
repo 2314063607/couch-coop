@@ -139,7 +139,7 @@ internal sealed partial class CouchCoopQrCopyButton : Button
         ApplyVisualState(animate: false);
     }
 
-    private void OnPressed()
+    internal void OnPressed()
     {
         if (Payload?.Invoke() is not { Length: > 0 } address)
         {
