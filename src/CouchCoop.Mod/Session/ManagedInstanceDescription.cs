@@ -1,7 +1,7 @@
 namespace CouchCoop.Mod.Session;
 
 /// <summary>
-/// One live headless process owned by <see cref="HeadlessClientManager"/> and offered in the host's manual shutdown menu.
+/// One live headless process owned by <see cref="HeadlessClientManager"/> and offered in the host's instance menu.
 /// </summary>
 /// <param name="NetId">Stable seat identity used to stop this exact managed instance.</param>
 /// <param name="Slot">Human-readable seat slot; actions continue to use <paramref name="NetId"/>.</param>
@@ -15,4 +15,7 @@ public readonly record struct ManagedInstanceDescription(
     string? Name,
     bool Prewarmed,
     bool Persistent,
-    bool Detached);
+    bool Detached)
+{
+    internal IHeadlessProcess? Process { get; init; }
+}

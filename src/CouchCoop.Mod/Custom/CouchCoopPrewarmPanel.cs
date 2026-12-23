@@ -11,7 +11,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     internal const float StopWidth = 144f;
     internal const float Gap = 6f;
 
-    private const float InstancePopupWidth = 420f;
+    private const float InstancePopupWidth = 500f;
     private const float InstanceRowHeight = 42f;
     private const float CloseButtonWidth = 36f;
 
@@ -25,6 +25,10 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     private readonly Label _instanceHeading = new();
     private readonly ScrollContainer _instanceScroll = new();
     private readonly VBoxContainer _instanceRows = new();
+    private readonly HBoxContainer _editor = new() { Visible = false };
+    private readonly LineEdit _newName = new() { PlaceholderText = "?????", MaxLength = 64, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly Label _renameHint = new() { Visible = false };
+    private ManagedInstanceDescription? _editing;
     private HeadlessClientManager? _manager;
     private int _pendingStarts;
     private string? _errorMessage;
@@ -70,6 +74,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     public void Bind(HeadlessClientManager? manager)
     {
         if (_manager is not null) _manager.PrewarmChanged -= Refresh;
+        if (!ReferenceEquals(_manager, manager)) _instancePopup.Hide();
         _manager = manager;
         if (_manager is not null) _manager.PrewarmChanged += Refresh;
         _errorMessage = null;
@@ -100,6 +105,17 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _instanceScroll.AddChild(_instanceRows);
         _instanceList.AddChild(_instanceHeading);
         _instanceList.AddChild(_instanceScroll);
+        _newName.AddThemeFontOverride("font", _status.GetThemeFont("font"));
+        _newName.AddThemeFontSizeOverride("font_size", 21);
+        _newName.TextSubmitted += _ => SaveRename();
+        _editor.AddChild(_newName);
+        _editor.AddChild(ActionButton("??", SaveRename));
+        _editor.AddChild(ActionButton("??", CancelRename));
+        CouchCoopGameUiTheme.ApplyBodyFont(_renameHint, 18);
+        _renameHint.AddThemeColorOverride("font_color", CouchCoopGameUiTheme.ConnectionPanelTitleGold);
+        _instanceList.AddChild(_editor);
+        _instanceList.AddChild(_renameHint);
+        _instancePopup.PopupHide += ResetEditor;
         _instancePopup.AddChild(_instanceList);
         AddChild(_instancePopup);
     }
@@ -131,7 +147,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         if (_instancePopup.Visible)
         {
             if (instances.Count == 0) _instancePopup.Hide();
-            else PopulateInstancePopup(instances);
+            else if (_editing is null) PopulateInstancePopup(instances);
         }
     }
 
@@ -188,8 +204,55 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         CouchCoopGameUiTheme.ApplyFont(close, CouchCoopGameUiTheme.KreonBoldGlyphSpaceOne, 24);
         close.Pressed += () => StopInstance(instance.NetId);
         row.AddChild(label);
+        row.AddChild(ActionButton("??", () => BeginRename(instance)));
         row.AddChild(close);
         return row;
+    }
+
+    private static Button ActionButton(string text, Action action)
+    {
+        var button = new Button { Text = text, SizeFlagsVertical = SizeFlags.ShrinkCenter };
+        CouchCoopGameUiTheme.ApplyFont(button, CouchCoopGameUiTheme.KreonBoldGlyphSpaceOne, 20);
+        button.Pressed += action;
+        return button;
+    }
+
+    private void BeginRename(ManagedInstanceDescription instance)
+    {
+        _editing = instance;
+        _instanceHeading.Text = $"???? {instance.Slot} ???";
+        _instanceScroll.Visible = false;
+        _editor.Visible = _renameHint.Visible = true;
+        _renameHint.Text = "?????????????????";
+        _newName.Text = instance.Name ?? string.Empty;
+        _instancePopup.PopupCentered(new Vector2I((int)InstancePopupWidth, 160));
+        _newName.GrabFocus();
+        _newName.SelectAll();
+    }
+
+    private void SaveRename()
+    {
+        if (_manager is null || _editing is not { } instance) return;
+        if (!_manager.TryRenameInstance(instance, _newName.Text, out var error))
+        {
+            _renameHint.Text = error;
+            _newName.GrabFocus();
+            return;
+        }
+        CancelRename();
+    }
+
+    private void ResetEditor()
+    {
+        _editing = null;
+        _editor.Visible = _renameHint.Visible = false;
+        _instanceScroll.Visible = true;
+    }
+
+    private void CancelRename()
+    {
+        ResetEditor();
+        Render();
     }
 
     private static string InstanceLabel(ManagedInstanceDescription instance)

@@ -46,9 +46,37 @@ internal static class CustomPrewarmTests
 
         await RetainsInstancesAcrossGamesAsync();
         await RejoinRequestReachesRetainedInstanceAsync();
+        await RenamesSelectedInstanceAsync();
         await StopsOnlyTheSelectedInstanceAsync();
         await StopsSelectedPrewarmedInstanceAsync();
         await PrewarmsMultipleInstancesConcurrentlyAsync();
+    }
+
+    private static async Task RenamesSelectedInstanceAsync()
+    {
+        var launches = 0;
+        using var manager = new HeadlessClientManager(_ => new Process(++launches),
+            (_, _) => Task.FromResult(true), registerProcessExit: false);
+        await manager.PrewarmNextSeatAsync();
+        await manager.PrewarmNextSeatAsync(name: "Other");
+        var first = manager.DescribeLiveInstances()[0];
+        foreach (var invalid in new[] { " ", "OTHER", "bad\nname", new string('x', 65) })
+            if (manager.TryRenameInstance(first, invalid, out _))
+                throw new Exception("Invalid or duplicate rename was accepted.");
+        if (!manager.TryRenameInstance(first, "  Alice  ", out _)
+            || manager.TryRenameInstance(first, "Stale", out _)
+            || manager.DescribeLiveInstances() is not [{ Name: "Alice", Prewarmed: true }, { Name: "Other" }]
+            || await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Alice", default) != 13357)
+            throw new Exception("Renamed prewarm did not retain its seat.");
+        var claimed = manager.DescribeLiveInstances()[0];
+        if (!manager.TryRenameInstance(claimed, "??", out _) || manager.HasNameClaim("Alice")
+            || await manager.EnsureHeadlessAsync(Guid.NewGuid(), "??", default) != 13357 || launches != 2)
+            throw new Exception("Rename did not transfer the name claim in place.");
+        var old = manager.DescribeLiveInstances()[0];
+        if (!manager.StopInstance(old.NetId) || !await manager.PrewarmNextSeatAsync(name: "??")
+            || manager.DescribeLiveInstances()[0].NetId != old.NetId
+            || manager.TryRenameInstance(old, "Stale", out _))
+            throw new Exception("An old editor could rename a replacement process.");
     }
 
     private static async Task RetainsInstancesAcrossGamesAsync()

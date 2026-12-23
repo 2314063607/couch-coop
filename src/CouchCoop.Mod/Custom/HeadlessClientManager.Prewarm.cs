@@ -9,7 +9,7 @@ public sealed partial class HeadlessClientManager
     public int PrewarmedCount { get { lock (_lock) return _prewarmed.Count; } }
 
     /// <summary>
-    /// Snapshot of every live managed process for the host's manual shutdown menu. Uses the seat netId as the
+    /// Snapshot of every live managed process for the host's instance menu. Uses the seat netId as the
     /// stable action identity, including instances outside the current lobby cap and instances retained between games.
     /// </summary>
     public IReadOnlyList<ManagedInstanceDescription> DescribeLiveInstances()
@@ -34,11 +34,44 @@ public sealed partial class HeadlessClientManager
                     ClaimedNameForSlotLocked(slot),
                     _prewarmed.ContainsKey(slot),
                     _persistentSlots.Contains(slot),
-                    _detachedSlots.Contains(slot)));
+                    _detachedSlots.Contains(slot)) { Process = process });
             }
             instances.Sort((left, right) => left.NetId.CompareTo(right.NetId));
             return instances;
         }
+    }
+
+    public bool TryRenameInstance(ManagedInstanceDescription instance, string requestedName, out string error)
+    {
+        var name = NormalizeName(requestedName);
+        error = "??? 1 ? 64 ??????????????";
+        if (name is null || name.Length > 64 || requestedName.Any(char.IsControl)) return false;
+
+        lock (_lock)
+        {
+            var slot = instance.Slot;
+            error = "?????????????????????";
+            if (_disposed || _hostExiting || !_processBySlot.TryGetValue(slot, out var process)
+                || !ReferenceEquals(process, instance.Process) || SlotToNetId(slot) != instance.NetId
+                || ClaimedNameForSlotLocked(slot) != instance.Name) return false;
+            try { if (process.HasExited) return false; }
+            catch (InvalidOperationException) { return false; }
+
+            error = "????????????";
+            if (_prewarmRequests.Any(id => _sessionToSlot.TryGetValue(id, out var pending) && pending == slot))
+                return false;
+            error = "???????????";
+            if (_prewarmNames.Contains(name) || (_nameToSlot.TryGetValue(name, out var owner) && owner != slot))
+                return false;
+
+            error = string.Empty;
+            if (name == instance.Name) return true;
+            RemoveNameForSlotLocked(slot);
+            _nameToSlot.Add(name, slot);
+            WriteMultiplayerNamesFileLocked(slot, name);
+        }
+        PrewarmChanged?.Invoke();
+        return true;
     }
 
     public async Task<bool> PrewarmNextSeatAsync(CancellationToken cancellationToken = default, string? name = null)
