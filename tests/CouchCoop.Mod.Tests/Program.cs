@@ -601,6 +601,14 @@ if (args is ["browser-port-udp", ..])
     return;
 }
 
+if (args is ["domain-https", ..])
+{
+    await SecureBrowserListenerTests.DomainHttpsAsync(args.ElementAtOrDefault(1));
+    QrSelectionModelTests.Run();
+    SecureBrowserListenerTests.RunAsync();
+    return;
+}
+
 if (args is ["qr-host-options", ..])
 {
     QrHostOptionsTests.Run();

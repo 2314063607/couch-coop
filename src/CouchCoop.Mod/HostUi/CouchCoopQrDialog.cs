@@ -385,6 +385,9 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
                 options.Add(new QrHostOption(address.ToString(), listener.Port, QrHostOptionKind.Interface, new QrAdapterInfo(nic.Name, QrAdapterKind.Other, address)));
         }
 
+        if (CouchCoopMod.HotServerHost is HotReloadableBrowserServerHost { DomainHttpsUri: { } domain })
+            options.Insert(0, new QrHostOption(domain.Host, domain.Port, QrHostOptionKind.Override, null, domain.AbsoluteUri));
+
         // Keep the player's pick across a reopen when it is still on offer (so re-scanning after a
         // failed attempt does not silently switch them back to the default), falling back to the pick
         // remembered from earlier sessions.
@@ -402,7 +405,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _methodSelect.SetOptions(QrSelectionModel.Methods.Select(method =>
         {
             var option = _selection.Resolve(method);
-            return new QrSelectEntry(method, QrSelectionModel.MethodLabel(method),
+            return new QrSelectEntry(method, option?.IsDomainHttps == true ? CouchCoopText.FromLiteral("HTTPS") : QrSelectionModel.MethodLabel(method),
                 QrMethodPresentation.For(option, _lastSnapshot?.DirectIpHttps, _selection.PreviewUrlFor(method)).Subtitle,
                 option, option?.Selectable == true);
         }).ToArray(), _selection.Method);

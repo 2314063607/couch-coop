@@ -534,12 +534,15 @@ public sealed record QrHostOption(
         }.Uri;
     }
 
+    public bool IsDomainHttps => Kind == QrHostOptionKind.Override && AbsoluteUri is not null
+        && AbsoluteUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The stable identity used for dedupe, re-selection across a refresh, and the persisted
     /// preference. NOT the host: every adapter's web row shares the public origin's host, so host-keyed
     /// identity would silently collapse them.
     /// </summary>
-    public string SelectionKey => Adapter is null ? MethodToken : $"{MethodToken}|{Adapter.Address}";
+    public string SelectionKey => IsDomainHttps ? "domain-https" : Adapter is null ? MethodToken : $"{MethodToken}|{Adapter.Address}";
 
     /// <summary>The method half of <see cref="SelectionKey"/>; also the persisted preference token.</summary>
     public string MethodToken => Kind switch

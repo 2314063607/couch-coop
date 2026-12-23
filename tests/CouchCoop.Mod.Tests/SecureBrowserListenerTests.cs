@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using CouchCoop.Mod.Server;
+using CouchCoop.Mod.Runtime;
+using CouchCoop.Mod.HostUi;
 using CouchCoop.Mod.Contracts;
 
 // Real loopback integration coverage for HTTP and HTTPS sharing one raw TcpListener.
@@ -26,6 +28,58 @@ internal static class SecureBrowserListenerTests
         await SeatsRevalidateEvenBeforeRenewalWindow();
         HotGenerationSharesTlsContracts();
         Console.WriteLine("SecureBrowserListenerTests: ok");
+    }
+
+    internal static async Task DomainHttpsAsync(string? publicPem)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var site = root.CreateSubdirectory("site");
+            File.WriteAllText(Path.Combine(site.FullName, "index.html"), "<html>test-site</html>");
+            var pem = Path.Combine(root.FullName, "test.pem");
+            using var source = SelfSigned("localhost");
+            using var key = source.GetRSAPrivateKey()!;
+            File.WriteAllText(pem, source.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem());
+            var runtime = new BrowserServerRouteTests.RecordingSpirectlRuntime();
+            using var host = new CouchCoopRuntimeHost(new CouchCoopRuntimeDependencies(
+                runtime, runtime, runtime, runtime, runtime, runtime, runtime, runtime, runtime));
+            await using var server = new HotReloadableBrowserServerHost(host, site.FullName,
+                IPAddress.Loopback, TestPorts.ReserveEphemeralPort());
+            var plain = await server.StartAsync();
+            Expect(!server.TryStartDomainHttps(Path.Combine(root.FullName, "missing"), 0), "missing credentials");
+            Expect(!server.TryStartDomainHttps(pem, plain.Port), "port collision");
+            Expect(server.DomainHttpsUri is null, "no broken QR choice");
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+            Expect((await http.GetStringAsync(plain)).Contains("test-site"), "HTTP survived");
+            Expect(server.TryStartDomainHttps(publicPem ?? pem, 0), "second listener started");
+            var uri = server.DomainHttpsUri!;
+            var option = new QrHostOption(uri.Host, 443, QrHostOptionKind.Override, null, $"https://{uri.Host}/");
+            var model = new QrSelectionModel();
+            model.Refresh([new("localhost", plain.Port, QrHostOptionKind.Override, null), option], null);
+            Expect(model.ChooseNetwork(option.SelectionKey) && model.Url == model.DisplayUrl
+                && model.Url!.ToString() == $"https://{uri.Host}/", "QR and copy use the HTTPS default port");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            foreach (var upgrade in new[] { false, true })
+            {
+                using var socket = new TcpClient();
+                await socket.ConnectAsync(IPAddress.Loopback, uri.Port, deadline.Token);
+                using var tls = publicPem is null
+                    ? new SslStream(socket.GetStream(), false, (_, cert, _, _) => source.Equals(cert))
+                    : new SslStream(socket.GetStream());
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = uri.Host }, deadline.Token);
+                var headers = upgrade
+                    ? $"GET /ws?watch=0&staticBg=0&cardFlight=1&handTween=1&trailDrive=0 HTTP/1.1\r\nOrigin: https://{uri.Host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+                    : "GET / HTTP/1.1\r\nConnection: close";
+                await tls.WriteAsync(Encoding.ASCII.GetBytes($"{headers}\r\nHost: {uri.Host}\r\n\r\n"), deadline.Token);
+                using var reader = new StreamReader(tls);
+                var status = await reader.ReadLineAsync(deadline.Token);
+                Expect(status?.Contains(upgrade ? " 101 " : " 200 ") == true, $"TLS route: {status}");
+            }
+            Expect((await http.GetStringAsync(plain)).Contains("test-site"), "both listeners active");
+            Console.WriteLine("Domain HTTPS + WSS + HTTP passed");
+        }
+        finally { root.Delete(true); }
     }
 
     private static async Task HttpWorksBeforeAndAfterCertificate()

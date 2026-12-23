@@ -45,6 +45,7 @@ public sealed class QrSelectionModel
         {
             Network = Networks.FirstOrDefault(o => o.SelectionKey == NetworkKeyFor(initial)) ?? Networks.FirstOrDefault();
         }
+        if (Network?.IsDomainHttps == true) Method = "ipv4";
     }
 
     public bool ChooseNetwork(string key)
@@ -52,6 +53,7 @@ public sealed class QrSelectionModel
         var network = Networks.FirstOrDefault(o => o.SelectionKey == key);
         if (network is null) return false;
         Network = network;
+        if (network.IsDomainHttps) Method = "ipv4";
         return true;
     }
 
@@ -98,7 +100,8 @@ public sealed class QrSelectionModel
         _ => "couchcoop_qr_method_ipv4_title",
     });
 
-    public static CouchCoopText NetworkLabel(QrHostOption network) => network.Adapter is { } adapter
+    public static CouchCoopText NetworkLabel(QrHostOption network) => network.IsDomainHttps
+        ? CouchCoopText.FromLiteral("HTTPS") : network.Adapter is { } adapter
         ? CouchCoopText.FromLiteral(adapter.InterfaceName)
         : new(network.Kind == QrHostOptionKind.Mdns ? "couchcoop_qr_method_mdns_title" : "couchcoop_qr_method_override_title");
 

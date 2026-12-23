@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using CouchCoop.Mod.Contracts;
 using CouchCoop.Mod.Protocol;
 using CouchCoop.Mod.Runtime;
@@ -21,6 +22,9 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
     private readonly Action<int, long> _zeroClientSeatDemand = ZeroClientGuard.CreateOwnedSeatReporter();
     private readonly Action? _requestSecureOrigin;
     private TcpListener? _listener;
+    private TcpListener? _domainListener;
+    private SecureBrowserListener? _domainTls;
+    public Uri? DomainHttpsUri { get; private set; }
     private SeatBrowserPipe? _seatPipe;
     private CancellationTokenSource? _stop;
     private Task? _acceptLoop;
@@ -459,8 +463,58 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
         BrowserPortFile.Publish(BaseUri.Port);
         // A direct seat reports its bound port to the host over the authenticated heartbeat.
         HeadlessConnectionReporter.PublishBrowserPort(BaseUri.Port);
-        _acceptLoop = AcceptLoopAsync(_stop.Token);
+        _acceptLoop = AcceptLoopAsync(listener, _secureListener, _stop.Token);
+        if (!IsHeadlessClient && _bindAddress.Equals(IPAddress.Any) && _preferredPort == 13337)
+        {
+            var pem = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "CouchCoop", "https", "server.pem");
+            if (File.Exists(pem)) TryStartDomainHttps(pem, 443);
+        }
         return BaseUri;
+    }
+
+    // Only the primary host loads the operator's PEM bundle. Never publish 443 as a seat port.
+    internal bool TryStartDomainHttps(string pemPath, int port)
+    {
+        if (IsHeadlessClient || _listener is null || _stop is null || _acceptLoop is null || _domainListener is not null) return false;
+        var tls = new SecureBrowserListener(_log);
+        TcpListener? listener = null;
+        var chain = new X509Certificate2Collection();
+        try
+        {
+            var pem = File.ReadAllText(pemPath);
+            using var leaf = X509Certificate2.CreateFromPem(pem, pem);
+            var host = leaf.GetNameInfo(X509NameType.DnsName, false);
+            var now = DateTime.UtcNow;
+            if (Uri.CheckHostName(host) != UriHostNameType.Dns || !leaf.MatchesHostname(host, false, false)
+                || now < leaf.NotBefore.ToUniversalTime() || now >= leaf.NotAfter.ToUniversalTime())
+                throw new InvalidDataException("Invalid HTTPS identity or validity period.");
+            chain.ImportFromPem(pem);
+            foreach (var item in chain.Cast<X509Certificate2>().Where(item => item.Equals(leaf)).ToArray())
+            {
+                chain.Remove(item);
+                item.Dispose();
+            }
+            if (!tls.TryEnable(leaf, chain)) return false;
+            listener = new TcpListener(((IPEndPoint)_listener.LocalEndpoint).Address, port);
+            if (listener.Server.AddressFamily == AddressFamily.InterNetworkV6)
+                listener.Server.DualMode = _listener.Server.DualMode;
+            listener.Start();
+            var uri = new UriBuilder(Uri.UriSchemeHttps, host, ((IPEndPoint)listener.LocalEndpoint).Port).Uri;
+            _acceptLoop = Task.WhenAll(_acceptLoop, AcceptLoopAsync(listener, tls, _stop.Token));
+            _domainListener = listener;
+            _domainTls = tls;
+            DomainHttpsUri = uri;
+            return true;
+        }
+        catch (Exception error)
+        {
+            listener?.Stop();
+            tls.Disable();
+            _log($"domain HTTPS unavailable ({error.GetType().Name}); HTTP remains available");
+            return false;
+        }
+        finally { foreach (var item in chain) item.Dispose(); }
     }
 
     private async Task DispatchPipeClientAsync(Stream stream, bool isSecure, IPAddress remoteAddress,
@@ -576,6 +630,11 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
 
         _stop?.Cancel();
         _listener?.Stop();
+        _domainListener?.Stop();
+        _domainListener = null;
+        _domainTls?.Disable();
+        _domainTls = null;
+        DomainHttpsUri = null;
         // Before the accept loop is awaited: from here nothing is served on that port, and a reader that trusted
         // a stale file would hang on a socket that will never answer.
         BrowserPortFile.Clear();
@@ -614,9 +673,8 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
         BaseUri = null;
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    private async Task AcceptLoopAsync(TcpListener listener, SecureBrowserListener tls, CancellationToken cancellationToken)
     {
-        var listener = _listener ?? throw new InvalidOperationException("Server has not started.");
         while (!cancellationToken.IsCancellationRequested)
         {
             TcpClient client;
@@ -656,7 +714,7 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
             Admission.AttachHttp(client, lease);
             try
             {
-                _ = Task.Run(() => DispatchAcceptedClientAsync(client, cancellationToken), CancellationToken.None);
+                _ = Task.Run(() => DispatchAcceptedClientAsync(client, tls, cancellationToken), CancellationToken.None);
             }
             catch
             {
@@ -667,12 +725,13 @@ public sealed class HotReloadableBrowserServerHost : IHotServerHost, IHotBrowser
         }
     }
 
-    private async Task DispatchAcceptedClientAsync(TcpClient client, CancellationToken cancellationToken)
+    private async Task DispatchAcceptedClientAsync(TcpClient client, SecureBrowserListener tls, CancellationToken cancellationToken)
     {
         ZeroClientGuard.ClientOpened();
         try
         {
-            await _secureListener.ClassifyAndServeAsync(client, Admission, DispatchClientCoreAsync,
+            await tls.ClassifyAndServeAsync(client, Admission,
+                ReferenceEquals(tls, _secureListener) ? DispatchClientCoreAsync : static (_, _) => Task.CompletedTask,
                 DispatchSecureClientCoreAsync, cancellationToken).ConfigureAwait(false);
         }
         finally { ZeroClientGuard.ClientClosed(); }
