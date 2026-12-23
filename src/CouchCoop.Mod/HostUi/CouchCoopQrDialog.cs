@@ -1,4 +1,4 @@
-using Godot;
+﻿using Godot;
 using CouchCoop.Mod.Contracts;
 using CouchCoop.Mod.Localization;
 using CouchCoop.Mod.Server;
@@ -144,7 +144,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _setupAction.Activated = OpenSetup;
 
         // Nearest filtering plus the raster's whole-pixel module grid is what keeps module edges hard.
-        // Stop: the code itself is a dialog ELEMENT, so clicking it must not dismiss the dialog — a
+        // Stop: the code itself is a dialog ELEMENT, so clicking it must not dismiss the dialog 鈥?a
         // player lining a phone up over the code will touch it.
         _qr.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
         _qr.StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered;
@@ -233,8 +233,8 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
     /// by the base) the close button.
     /// </summary>
     /// <remarks>
-    /// The rows were always focusable — <c>CouchCoopQrHostSelect</c> gives every selectable one
-    /// <c>FocusMode.All</c> — but before the chain nothing walked to them, so a Deck host could only ever
+    /// The rows were always focusable 鈥?<c>CouchCoopQrHostSelect</c> gives every selectable one
+    /// <c>FocusMode.All</c> 鈥?but before the chain nothing walked to them, so a Deck host could only ever
     /// scan the default LAN address: no adapter switch, no HTTPS row, no way to reach either without a
     /// mouse. The list is re-declared, not remembered, so an expand, a collapse or a re-scan that rebuilds
     /// every row all produce a correct chain by construction.
@@ -382,7 +382,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
                 .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
                     && !a.IsIPv6LinkLocal && !a.IsIPv6Multicast && !a.IsIPv6SiteLocal
                     && !System.Net.IPAddress.IsLoopback(a) && !a.Equals(System.Net.IPAddress.IPv6Any)))
-                options.Add(new QrHostOption(address.ToString(), listener.Port, QrHostOptionKind.Interface, null));
+                options.Add(new QrHostOption(address.ToString(), listener.Port, QrHostOptionKind.Interface, new QrAdapterInfo(nic.Name, QrAdapterKind.Other, address)));
         }
 
         // Keep the player's pick across a reopen when it is still on offer (so re-scanning after a
@@ -550,7 +550,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
     /// <remarks>
     /// Always tears down FIRST: hover-enter can arrive twice without a leave (mouse plus controller
     /// focus), and the game throws on a second set for the same owner. Then <see cref="ClearTips"/>,
-    /// because one set is on screen at a time — a stale set on another control, whose leave got swallowed
+    /// because one set is on screen at a time 鈥?a stale set on another control, whose leave got swallowed
     /// by a relayout, must not stack beside the fresh one.
     /// </remarks>
     private void ShowTip(Control owner, bool hovered, Func<Control, bool> show)
@@ -617,7 +617,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _url.Position = new Vector2(padding, urlTop);
         _url.Size = new Vector2(textWidth, UrlHeight);
 
-        // Inside the URL row, so the copy affordance costs the card no vertical budget at all — the stack
+        // Inside the URL row, so the copy affordance costs the card no vertical budget at all 鈥?the stack
         // below is already tight (see the geometry note at the top). It rides the rendered width of the
         // address rather than the column's edge; CouchCoopQrCopyRowPlacement owns that arithmetic.
         var placement = CouchCoopQrCopyRowPlacement.For(
@@ -644,7 +644,7 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
     /// <remarks>
     /// Measured rather than assumed because the label centres its text in the full column: the icon's
     /// place is a function of the address's length, and the two URLs this dialog produces differ by a
-    /// wide margin. Fenced because the fallback is graceful — a right-aligned icon on the correct row —
+    /// wide margin. Fenced because the fallback is graceful 鈥?a right-aligned icon on the correct row 鈥?
     /// and a missing font must not cost the dialog its layout pass.
     /// </remarks>
     private float MeasureUrlWidth()
@@ -686,3 +686,4 @@ internal sealed partial class CouchCoopQrDialog : CouchCoopModalDialog
         _couchPlay.Close();
     }
 }
+
