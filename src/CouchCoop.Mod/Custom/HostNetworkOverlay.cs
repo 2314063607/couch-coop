@@ -17,6 +17,7 @@ internal sealed partial class HostNetworkOverlay : CanvasLayer
     private readonly Button _toggle = new() { Text = "收起" };
     private bool _dragging;
     private bool _expanded = true;
+    private bool _built;
     private Vector2 _dragStart, _panelStart;
 
     internal static void Install()
@@ -26,10 +27,16 @@ internal sealed partial class HostNetworkOverlay : CanvasLayer
         _instance = new HostNetworkOverlay { Name = "CouchCoopHostNetwork", Layer = 110,
             ProcessMode = ProcessModeEnum.Always };
         root.AddChild(_instance);
+        // Mod-created controls also initialize explicitly, as the host's other panels do.
+        _instance.Build();
     }
 
-    public override void _Ready()
+    public override void _Ready() => Build();
+
+    private void Build()
     {
+        if (_built) return;
+        _built = true;
         AddChild(_panel);
         _panel.AddThemeStyleboxOverride("panel", CouchCoopGameUiTheme.CreateFallbackStyle(
             Color.FromHtml("17202ee8"), Color.FromHtml("748496"), 8, 1));
