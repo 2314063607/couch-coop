@@ -262,7 +262,8 @@ public sealed partial class CouchCoopWebSocketConnection
                         // Bind the instance to the PICKED seat's netId rather than letting the allocator
                         // choose by name. Null for a free-text name submit (no seat yet).
                         targetNetId: targetNetId,
-                        hostFacts: joinRead.Seats).ConfigureAwait(false);
+                        hostFacts: joinRead.Seats,
+                        isSeatRejoin: isSeatRejoin).ConfigureAwait(false);
                     if (headlessPort is int readyPort)
                     {
                         headlessPath = _headlessManager.SharedMirrorPathForPort(readyPort);

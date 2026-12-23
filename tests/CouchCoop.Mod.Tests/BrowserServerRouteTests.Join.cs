@@ -196,7 +196,39 @@ internal sealed partial class BrowserServerRouteTests
     {
         using var root = new TempStaticRoot();
         await AssertJoinReadsTheGameOnceAndBuildsNoStateSnapshotAsync(root.Path);
+        await AssertSavedSparseSeatRejoinsAsync(root.Path);
         Console.WriteLine("join routes: ok");
+    }
+
+    private static async Task AssertSavedSparseSeatRejoinsAsync(string rootPath)
+    {
+        var runtime = new RecordingSpirectlRuntime { Mode = RuntimeStateMode.Lobby, LobbyNetGameType = "host", LobbyCap = 3 };
+        var facts = runtime.GameFacts();
+        facts.RosterRead = () => new CouchCoop.Mod.Contracts.RosterFacts("screens/character_select_screen",
+            new CouchCoop.Mod.Contracts.RosterLobby("host", "p:1", true,
+                [new("p:1", "Host", "ironclad", true)], ["p:1", "p:1002", "p:1004"]), null);
+        using var installed = runtime.InstallGameFacts(facts);
+        var launched = new List<int>();
+        using var manager = new HeadlessClientManager(slot =>
+        {
+            launched.Add(slot);
+            return new SeatProcessStub();
+        }, (_, _) => Task.FromResult(true), maxSeatsProbe: () => 2, registerProcessExit: false);
+        var rosterFeed = new CouchCoopRosterObserverTests.FakeRosterFeed();
+        await using var server = new CouchCoopBrowserServer(new StaticSpaFileProvider(rootPath),
+            new CapturingAssetAdapter(), runtime.NewEnvelopeFactory(), headlessManager: manager,
+            isHeadlessClient: false, preferredPort: TestPorts.ReserveEphemeralPort(),
+            subscribeRoster: rosterFeed.Subscribe, hostBrowserAccess: new TestHostBrowserAccess());
+        var baseUri = await server.StartAsync();
+        using var socket = new ClientWebSocket();
+        await socket.ConnectAsync(new UriBuilder(baseUri) { Scheme = "ws", Path = "/ws", Query = "watch=0&staticBg=0&cardFlight=1&handTween=1&trailDrive=0" }.Uri,
+            CancellationToken.None);
+        _ = await ReadWsMessageAsync(socket);
+        var reply = await SendJoinAsync(socket, "saved-sparse-rejoin", "Returning", "p:1004");
+        Expect(reply.TryGetProperty("headlessMirrorPort", out var port)
+            && port.GetInt32() == HeadlessClientManager.SlotToPort(4)
+            && launched.SequenceEqual([4]), "a saved roster seat rejoins on its original id beyond the lobby cap");
+        await CloseWebSocketSilentlyAsync(socket);
     }
 
     // A browser join reads the roster and lobby cap in one hop, with run presence beside them, and hands those facts

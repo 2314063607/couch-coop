@@ -35,9 +35,13 @@ public sealed partial class HeadlessClientManager
     /// <param name="hostFacts">
     /// A pre-read lobby cap and run state that avoids querying the game again. Null uses the configured probes.
     /// </param>
+    /// <param name="isSeatRejoin">
+    /// The host roster confirms that targetNetId belongs to the current run or loaded save. Its stable
+    /// identity can exceed the current lobby's contiguous allocation range; new names still use the cap.
+    /// </param>
     public async Task<int?> EnsureHeadlessAsync(Guid sessionId, string? displayName, CancellationToken ct,
         bool allowNewSlot = true, Action<ulong, string?>? onSlotBound = null, ulong? targetNetId = null,
-        JoinSeatFacts? hostFacts = null)
+        JoinSeatFacts? hostFacts = null, bool isSeatRejoin = false)
     {
         Task[] cleanup;
         lock (_lock)
@@ -58,6 +62,11 @@ public sealed partial class HeadlessClientManager
         var maxSlot = hostFacts is { } knownCap && _maxSeatsProbe is not null
             ? MaxSlotFromCap(knownCap.MaxCouchSeats)
             : MaxSlot;
+        // A cap counts players, not the largest persistent seat id. Only a roster-confirmed target
+        // widens this request's range, and the reserved identity band remains the outer bound.
+        if (isSeatRejoin && targetNetId is ulong savedNetId
+            && TryNetIdToSlot(savedNetId, SlotCeiling, out var savedSlot))
+            maxSlot = Math.Max(maxSlot, savedSlot);
         var runInProgress = hostFacts is { } knownRun && _runInProgressProbe is not null
             ? knownRun.RunInProgress
             : RunInProgress;

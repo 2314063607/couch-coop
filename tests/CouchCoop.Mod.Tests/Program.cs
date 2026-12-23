@@ -479,6 +479,16 @@ if (args is [HostSeatExitTests.Verb, ..])
     return;
 }
 
+if (args is ["saved-seat-rejoin", ..])
+{
+    HostPerformanceEnvelopeTests.Run();
+    await HeadlessClientManagerTests.SavedSeatRejoinPreservesSparseIdentityAfterRestart();
+    await BrowserServerRouteTests.RunJoinRoutesAsync();
+    await JoinFactsTests.RunAsync();
+    Console.WriteLine("saved-seat-rejoin: ok");
+    return;
+}
+
 if (args is ["seats", ..])
 {
     await HostSeatExitTests.RunAsync();

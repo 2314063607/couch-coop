@@ -41,6 +41,7 @@ internal static class HeadlessClientManagerTests
         NetIdToSlotFollowsTheLobbyCap();
         await RaisingTheLobbyCapOpensMoreSeats();
         await NetIdBoundJoinTakesTheSeatsSlotNotTheAllocatorsChoice();
+        await SavedSeatRejoinPreservesSparseIdentityAfterRestart();
         await NetIdBoundJoinReportsTheBindingAndReusesALiveInstance();
         await NetIdBoundJoinIsRefusedForANonSeatNetId();
         await NetIdBoundJoinOnAnUnclaimedSeatObeysAllowNewSlot();
@@ -769,6 +770,41 @@ internal static class HeadlessClientManagerTests
         Assert(port == HeadlessClientManager.SlotToPort(4), "the seat's netId picks slot 4, not the free slot 2");
         Assert(h.Manager.HasClaimForNetId(1004), "the rejoining name claims the seat it landed on");
         Assert(!h.Manager.HasClaimForNetId(1002), "…and nothing is claimed on the slot the allocator would have used");
+    }
+
+    internal static async Task SavedSeatRejoinPreservesSparseIdentityAfterRestart()
+    {
+        using var manager = new HeadlessClientManager(slot => new FakeProcess(slot, true),
+            (_, _) => Task.FromResult(true), maxSeatsProbe: () => 2,
+            runInProgressProbe: () => false, registerProcessExit: false);
+        var facts = new CouchCoop.Mod.Contracts.JoinSeatFacts(2, false);
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Returning", default,
+            targetNetId: 1004, hostFacts: facts) is null,
+            "a target absent from the host roster still respects the lobby cap");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Returning", default,
+            targetNetId: 1004, hostFacts: facts, isSeatRejoin: true) == HeadlessClientManager.SlotToPort(4),
+            "a fresh manager restores a saved sparse identity beyond the allocation cap");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Returning", default,
+            targetNetId: 1004, hostFacts: facts, isSeatRejoin: true) == HeadlessClientManager.SlotToPort(4),
+            "the restored identity reuses its live process");
+        foreach (var invalid in new ulong[] { 1, 1001, 1100, ulong.MaxValue })
+            Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Invalid", default,
+                targetNetId: invalid, hostFacts: facts, isSeatRejoin: true) is null,
+                "roster confirmation never bypasses the reserved identity band");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "NewA", default, hostFacts: facts)
+            == HeadlessClientManager.SlotToPort(2), "new names still start within the original cap");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "NewB", default, hostFacts: facts)
+            == HeadlessClientManager.SlotToPort(3), "new names retain contiguous allocation");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "NewC", default, hostFacts: facts) is null,
+            "restoring an old identity does not permanently widen new-name allocation");
+        Assert(await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Running", default,
+            targetNetId: 1005, hostFacts: new(2, true), isSeatRejoin: true) is null,
+            "a saved identity still cannot launch into an active run");
+        using var closed = new HeadlessClientManager(slot => new FakeProcess(slot, true),
+            (_, _) => Task.FromResult(true), maxSeatsProbe: () => 2, registerProcessExit: false);
+        Assert(await closed.EnsureHeadlessAsync(Guid.NewGuid(), "Closed", default, allowNewSlot: false,
+            targetNetId: 1004, isSeatRejoin: true) is null,
+            "identity recovery does not bypass the caller's admission decision");
     }
 
     private static async Task NetIdBoundJoinReportsTheBindingAndReusesALiveInstance()
