@@ -69,6 +69,14 @@ internal static class WebOriginTests
             Expect(CouchCoopWebOrigin.Resolve() == "https://sts2.flandretiamat.dpdns.org", "default PWA origin is the configured domain");
             Expect(CouchCoopWebOrigin.BuildJoinUrl(CouchCoopWebOrigin.Resolve(), "192.168.1.5:13337")
                 == "https://sts2.flandretiamat.dpdns.org/?h=192.168.1.5:13337", "default join URL uses the new PWA domain");
+            var modAssembly = typeof(CouchCoopWebOrigin).Assembly;
+            var names = modAssembly.GetManifestResourceNames();
+            foreach (var resource in new[] { "CouchCoop.Mod.HttpsTools.renew.ps1", "CouchCoop.Mod.HttpsTools.renew.py" })
+            {
+                using var stream = modAssembly.GetManifestResourceStream(resource);
+                Expect(stream is not null && stream.Length > 100,
+                    $"embedded renewal resource present ({resource}); saw: {string.Join(",", names.Where(n => n.Contains("HttpsTools", StringComparison.Ordinal)))}");
+            }
             Expect(CouchCoopWebOrigin.IsAllowedWebSocketOrigin("https://sts2.flandretiamat.dpdns.org/", "192.168.1.5:13337"),
                 "new default origin is allowed by the WebSocket origin check");
             Expect(!CouchCoopWebOrigin.IsAllowedWebSocketOrigin("https://sts2-couch.pages.dev", "192.168.1.5:13337"),

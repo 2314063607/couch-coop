@@ -318,6 +318,16 @@ written to disk.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.
+- A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
+  via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
+  embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME
+  DNS-01), the `*.my.local-ip.co` secure-origin cache (refreshed from local-ip.co when expired or older than upstream, after
+  key and issuer-signature checks), and the Direct-IP leaf re-signed under its unchanged local CA when within 30 days of
+  expiry (devices keep their already-trusted root CA). Domain and Direct-IP use a 30-day renewal window; manual runs support
+  `-DryRun` (no file writes), `-Force`, and `-ForceDirectIp`. The Python ACME environment is resolved from `COUCHCOOP_ACME_PYTHON`
+  or an `acme-env` directory next to / one level above the script; the Cloudflare token file is resolved from `-KeyFile`,
+  `COUCHCOOP_CF_TOKEN_FILE`, or `%LOCALAPPDATA%/CouchCoop/https/token-file.txt`. Logs go to `renew-last.log` in that folder;
+  renewed certificate files are loaded on the next game start. Kill switch: `COUCHCOOP_CERT_AUTO_RENEW=0`.
 - Classic mirror scene flow control adapts its ACK timeout probe window between 350 ms and 1500 ms from the smoothed
   observed ACK turnaround (`3 ×` smoothed RTT, falling back to 1500 ms before a sample exists). Order structure
   updates prefer the incremental `orderPatch` whenever it self-verifies and serializes strictly smaller than the full

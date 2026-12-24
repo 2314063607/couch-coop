@@ -39,6 +39,12 @@
 - 默认公共 Website/PWA 地址改为 `https://sts2.flandretiamat.dpdns.org`（同时作用于 Website 二维码链接、`app-boot.json` 来源许可与 WebSocket Origin 白名单，`COUCHCOOP_WEB_ORIGIN` 仍可覆盖）。
   访问该地址的公共引导页 `#boot` 和完整客户端壳都会显示可关闭的 PWA“下载安装到主屏幕/桌面”引导：有原生安装事件时一键调系统安装框，
   不可用时给出 iOS Safari“分享→添加到主屏幕”、安卓/桌面浏览器菜单或微信内置浏览器先转系统浏览器等对应手动步骤（关闭后 24 小时内不再自动弹出）。
+- HTTPS 证书自动续签：续签脚本（`renew.ps1` / `renew.py`）覆盖域名 Let's Encrypt 证书（`%LOCALAPPDATA%\CouchCoop\https\server.pem`）、
+  `secure-cert` 的 `*.my.local-ip.co` 安全源缓存（拉取上游新证、校验私钥匹配与签发中间证书后原子写入）以及 Direct-IP 本地 CA 叶子证书
+  （保持 CA 不变重签叶子，手机已装根证书不受影响）。域名与 Direct-IP 默认 30 天到期窗口才重签（手动脚本加 `-Force` / `-ForceDirectIp` 可强制），
+  支持 `-DryRun` 纯内存预演。Mod 在每次窗口模式主机启动约 20 秒后自动静默运行一次脚本（隐藏 PowerShell、Bypass 策略、无窗口不弹 UAC、无轮询、
+  5 分钟超时收尾、游戏退出时清理子进程，不阻塞游戏线程；日志写入 `%LOCALAPPDATA%\CouchCoop\https\renew-last.log`），续签生效新证书在下次启动加载，
+  设置 `COUCHCOOP_CERT_AUTO_RENEW=0` 可关闭启动自动检查。
 
 预下载只涵盖主机当前已有的目录。尚未生成的场景资源仍需首次下载，游戏状态和操作始终需要连接主机。
 浏览器缓存按协议、域名、端口隔离；切换座位路径可复用匹配资源，切换 HTTP/HTTPS 或入口域名则需另建缓存。

@@ -38,6 +38,9 @@
                       LogicalName="CouchCoop.Mod.HostUi.PlatformIcons.%(Filename)%(Extension)"
                       WithCulture="false" />
 
+    <EmbeddedResource Include="HttpsTools/renew.ps1" LogicalName="CouchCoop.Mod.HttpsTools.renew.ps1" WithCulture="false" />
+    <EmbeddedResource Include="HttpsTools/renew.py" LogicalName="CouchCoop.Mod.HttpsTools.renew.py" WithCulture="false" />
+
     <Reference Include="0Harmony">
       <HintPath>$(Sts2AssembliesDir)/0Harmony.dll</HintPath>
       <Private>false</Private>

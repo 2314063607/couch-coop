@@ -169,7 +169,10 @@ public static class CouchCoopMod
 
             TryFeature("localization", () => CouchCoopLocalization.Initialize());
             if (!IsHeadlessClient)
+            {
                 TryFeature("mod-storage", () => CouchCoopStorage.Backend = CouchCoopModStorage.Shared.Open());
+                TryFeature("certificate-auto-renew", Custom.CertificateAutoRenew.ScheduleOnceForHost);
+            }
 
             // Resolve (and, when the game build or a cache generation has moved, purge) the on-disk cache before
             // ANYTHING can read or write it. Everything those caches hold is derived from the game's content, so

@@ -15,6 +15,7 @@ Check(StaticCachePolicy.Headers("/app/render-stream/rs_gsw_wasm_bg.wasm", [1], c
 Check(StaticCachePolicy.Headers("/app/render-stream/rs_gsw_wasm_bg.wasm", [1])["Cache-Control"].Contains("must-revalidate"),
     "bare core wasm still revalidates");
 
+
 TestSceneStreamFlowPolicy();
 TestCompressionFlags();
 await TestWebSocketSendWithDisableCompression(compressed: false);
