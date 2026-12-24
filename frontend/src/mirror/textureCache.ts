@@ -14,6 +14,20 @@ import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageB
 const warmed = new Set<string>();
 const sizes = new Map<string, { width: number; height: number }>();
 
+// Cooldown before a failed warm may be attempted again: suppresses per-frame re-warm storms on a missing asset
+// while letting a transient failure recover without a reload. One-shot timer per url, never an interval.
+export const RETRY_COOLDOWN_MS = 4000;
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleWarmRetry(url: string): void {
+  if (retryTimers.has(url)) return;
+  const timer = setTimeout(() => {
+    retryTimers.delete(url);
+    warmed.delete(url);
+  }, RETRY_COOLDOWN_MS);
+  retryTimers.set(url, timer);
+}
+
 // Component-local styles that read natural sizes subscribe to this signal. The mirror tree itself uses the targeted
 // listener below, rather than turning a size resolution into a full reconcile.
 export const textureSizeVersion = ref(0);
@@ -59,16 +73,22 @@ export function warmImage(url: string): void {
   // cache still holds the decoded texture, which is the whole point of the warm.
   const settle = (): void => {
     img.removeEventListener("load", onLoad);
-    img.removeEventListener("error", settle);
+    img.removeEventListener("error", onError);
   };
   const onLoad = (): void => {
+    settle();
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       recordNaturalSize(url, img.naturalWidth, img.naturalHeight);
+    } else {
+      scheduleWarmRetry(url);
     }
+  };
+  const onError = (): void => {
     settle();
+    scheduleWarmRetry(url);
   };
   img.addEventListener("load", onLoad);
-  img.addEventListener("error", settle);
+  img.addEventListener("error", onError);
   if (assetKeyForUrl(url) === null) {
     img.src = url;
     return;
@@ -82,6 +102,11 @@ export function warmImage(url: string): void {
 // Record a measured natural size and publish the targeted id set for nodes that styled provisionally against it.
 function recordNaturalSize(url: string, width: number, height: number): void {
   sizes.set(url, { width, height });
+  const pendingRetry = retryTimers.get(url);
+  if (pendingRetry !== undefined) {
+    clearTimeout(pendingRetry);
+    retryTimers.delete(url);
+  }
   textureSizeVersion.value += 1;
   const ids = awaiting.get(url);
   if (ids === undefined) {
@@ -124,6 +149,8 @@ export function __textureWaitersForTest(url: string): string[] {
 }
 
 export function __resetTextureCacheForTest(): void {
+  for (const timer of retryTimers.values()) clearTimeout(timer);
+  retryTimers.clear();
   warmed.clear();
   sizes.clear();
   awaiting.clear();

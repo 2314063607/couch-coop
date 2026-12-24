@@ -51,6 +51,15 @@ static void TestSceneStreamFlowPolicy()
     Check(!SceneStreamFlowPolicy.AckTimedOut(0, 1499), "scene timeout before boundary");
     Check(SceneStreamFlowPolicy.AckTimedOut(0, 1500), "scene timeout at boundary");
     Check(!SceneStreamFlowPolicy.AckTimedOut(1, 5000), "scene timeout with credit");
+    Check(!SceneStreamFlowPolicy.AckTimedOut(0, 349, 50), "adaptive scene timeout min clamp before 350ms");
+    Check(SceneStreamFlowPolicy.AckTimedOut(0, 350, 50), "adaptive scene timeout min clamp at 350ms");
+    Check(!SceneStreamFlowPolicy.AckTimedOut(0, 1499, 1000), "adaptive scene timeout max clamp before 1500ms");
+    Check(SceneStreamFlowPolicy.AckTimedOut(0, 1500, 1000), "adaptive scene timeout max clamp at 1500ms");
+    Check(!SceneStreamFlowPolicy.AckTimedOut(0, 449, 150), "adaptive scene timeout 3x rtt before boundary");
+    Check(SceneStreamFlowPolicy.AckTimedOut(0, 450, 150), "adaptive scene timeout 3x rtt at boundary");
+    Check(!SceneStreamFlowPolicy.AckTimedOut(0, 1499, 0), "zero smoothed rtt keeps 1500ms boundary");
+    Check(SceneStreamFlowPolicy.AckTimedOut(0, 1500, 0), "zero smoothed rtt times out at 1500ms");
+    Check(!SceneStreamFlowPolicy.AckTimedOut(1, 5000, 50), "adaptive scene timeout with credit");
 
     var probe = SceneStreamFlowPolicy.GrantTimeoutProbe(0);
     Check(probe == 1, "timeout grants one probe");

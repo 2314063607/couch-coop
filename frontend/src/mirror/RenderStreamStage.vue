@@ -24,6 +24,7 @@ import { trafficChannel } from "@/custom/channel";
 // (streamInput.ts: Scenewire's pointer capture behind couch's adapter); and the keyboard and gamepad
 // (keyPadInput.ts: the same package's captures behind couch's adapter), on the same socket.
 import { createTunnelRenderStreamTransport } from "@/tunnel/renderStreamTransport";
+import { resolveCoreGlueBlobUrl } from "@/custom/coreGlueCache";
 import { withRenderStreamResourceCache } from "@/custom/renderStreamResourceCache";
 import { carrierTransport } from "../../../../godot-scenewire/packages/render-stream-client/src/transport";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
@@ -53,7 +54,12 @@ import { clientCardsAck, createClientCardsAck } from "@/mirror/clientCardsAck";
 import { composePacingObservers } from "@/mirror/composePacingObservers";
 import { mirrorSettings } from "@/mirror/mirrorSettings";
 import { streamChromeGeometry } from "@/mirror/streamChrome";
-import { RENDER_STREAM_HIDDEN_DISPOSE_MS, renderStreamConnectionKey } from "@/mirror/renderStreamAvailability";
+import {
+  RENDER_STREAM_HIDDEN_DISPOSE_MS,
+  recordRenderStreamDiagnostic,
+  recordRenderStreamDiagnosticStats,
+  renderStreamConnectionKey
+} from "@/mirror/renderStreamAvailability";
 import { createKeyPadInput, type KeyPadInput } from "@/mirror/keyPadInput";
 import { pageLatProbe, type LatStreamProbe } from "@/mirror/latProbe";
 import { installRenderStreamRecordingHooks, renderStreamRecorderOptions } from "@/mirror/renderStreamRecord";
@@ -328,12 +334,14 @@ function onStatus(status: RenderStreamStatus): void {
       }
       break;
     case "reconnecting":
+      recordRenderStreamDiagnostic("status:reconnecting", `attempt ${status.attempt}, next in ${status.inMs}ms`);
       streamInput?.resetCardInput();
       inputAcks.resetPending();
       inputAcks.resetFrames();
       phase.value = "reconnecting";
       break;
     case "failed":
+      recordRenderStreamDiagnostic("status:failed", `${status.reason}: ${status.detail}`);
       if (status.reason === "live-connect-failed" && status.detail === "unauthorized" && !refreshAsked && client) {
         askForCurrentDescriptor();
         break;
@@ -383,6 +391,8 @@ function stop(reason: string): void {
   clearRefresh();
   stopped = true;
   phase.value = "failed";
+  saveClientStatsSnapshot();
+  recordRenderStreamDiagnostic("stage-stop", reason);
   // The fallback is emitted whatever the teardown does: this runs inside the client's own status callback, which
   // swallows a throw, so a dispose that threw here used to leave the stage on "failed" over a blank canvas with
   // MirrorApp never told.
@@ -390,6 +400,15 @@ function stop(reason: string): void {
     disposeClient();
   } finally {
     emit("failed", reason);
+  }
+}
+
+function saveClientStatsSnapshot(): void {
+  if (!client) return;
+  try {
+    recordRenderStreamDiagnosticStats(client.stats());
+  } catch {
+    // Diagnostics never block teardown.
   }
 }
 
@@ -414,19 +433,33 @@ function mountClient(): void {
   mountedHandTargets = props.handTargets;
   firstFrameReported.value = false;
   const epoch = ++clientEpoch;
+  const worker = useWorkerClient();
   emit("frame-reset");
   if (epoch !== clientEpoch || stopped) return;
-  if (!useWorkerClient()) {
-    connectClient(canvas, epoch);
-    return;
-  }
-  void import("@scenewire/render-stream-client/worker").then(({ createRenderStreamWorkerClient }) => {
-    if (epoch === clientEpoch && !stopped && mountedExtensionsKey === extensionsKey()) {
-      connectClient(canvas, epoch, createRenderStreamWorkerClient);
+  void resolveClientCore().then((resolvedCore) => {
+    if (epoch !== clientEpoch || stopped || mountedExtensionsKey !== extensionsKey()) return;
+    if (!worker) {
+      connectClient(canvas, epoch, undefined, resolvedCore);
+      return;
     }
-  }, (error) => {
-    if (epoch === clientEpoch && !stopped) receiverError(error);
+    void import("@scenewire/render-stream-client/worker").then(({ createRenderStreamWorkerClient }) => {
+      if (epoch === clientEpoch && !stopped && mountedExtensionsKey === extensionsKey()) {
+        connectClient(canvas, epoch, createRenderStreamWorkerClient, resolvedCore);
+      }
+    }, (error) => {
+      if (epoch === clientEpoch && !stopped) receiverError(error);
+    });
   });
+}
+
+async function resolveClientCore(): Promise<RenderStreamCore> {
+  const original = props.core;
+  try {
+    const glueUrl = await resolveCoreGlueBlobUrl(original.glueUrl);
+    return glueUrl === original.glueUrl ? original : { ...original, glueUrl };
+  } catch {
+    return original;
+  }
 }
 
 function receiverError(error: unknown): void {
@@ -473,7 +506,12 @@ function bindWorkerClient(current: WorkerRenderStreamClient, interactive: boolea
   };
 }
 
-function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: WorkerFactory): void {
+function connectClient(
+  canvas: HTMLCanvasElement,
+  epoch: number,
+  createWorker?: WorkerFactory,
+  core: RenderStreamCore = props.core
+): void {
   // The seat can resize while the receiver loads. Seed the stage from the descriptor and let
   // the live session header size the receiver's backing store.
   const { presentation, ...clientEndpoint } = props.endpoint;
@@ -507,7 +545,8 @@ function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: 
   try {
     const options: RenderStreamClientOptions = {
       canvas,
-      core: props.core,
+      core,
+      coreLoadTimeoutMs: 90_000,
       lowLatencyCanvas: mirrorSettings.streamLowLatencyCanvas,
       ...(mirrorSettings.streamLowLatencyFloatBuffer ? { lowLatencyContext: { drawingBuffer: "rgba16f" as const } } : {}),
       endpoint: clientEndpoint,
@@ -538,7 +577,10 @@ function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: 
       transport: globalThis.__couchCoopTunnel
         ? createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel)
         : !recorder && !createWorker
-          ? withRenderStreamResourceCache(carrierTransport(mirrorSettings.renderStreamCarrier, { fetchInWorker: false }))
+          ? withRenderStreamResourceCache(carrierTransport(mirrorSettings.renderStreamCarrier, {
+            fetchInWorker: false,
+            openTimeoutMs: 10_000
+          }))
           : undefined,
       onPresentation: (size, sessionId) => {
         if (epoch !== clientEpoch || stopped) return;
@@ -911,6 +953,7 @@ onBeforeUnmount(() => {
   layoutObserver = null;
   clearHiddenTimer();
   clearRefresh();
+  saveClientStatsSnapshot();
   stopped = true;
   disposeClient();
 });

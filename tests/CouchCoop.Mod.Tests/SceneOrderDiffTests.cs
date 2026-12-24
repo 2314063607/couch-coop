@@ -2,8 +2,8 @@ using CouchCoop.Mod.Server;
 
 // SceneOrderDiff computes a compact order patch (dirty parents + roots) that
 // reconstructs the exact new draw order from the last-sent structure, and falls back to the full array when the
-// churn is too big. Goldens for insert / remove / reorder / reparent / root changes, plus the self-check + fallback.
-// Pure; assert-or-throw.
+// patch fails replay self-check or is not strictly smaller than the full array. Goldens for insert / remove /
+// reorder / reparent / root changes, plus self-check + size/CPU-cap fallback. Pure; assert-or-throw.
 internal static class SceneOrderDiffTests
 {
     public static void Run()
@@ -15,6 +15,7 @@ internal static class SceneOrderDiffTests
         RootsReordered();
         FirstChildAndLostAllChildren();
         FallbackWhenTooManyDirtyParents();
+        FallbackWhenPatchNotSmallerOrSelfCheckFails();
         NoChangeYieldsEmptyPatch();
     }
 
@@ -89,7 +90,7 @@ internal static class SceneOrderDiffTests
     }
 
     // Build the pure diff patch (no size fallback) and assert it reconstructs the new order — the algorithm goldens
-    // use small trees where the >25%-dirty fallback would otherwise trip (that heuristic is covered separately).
+    // assert diff semantics directly, independent of the wire-size choice in TryComputePatch.
     private static SceneOrderPatch PatchOrThrow(SceneStructureIndex oldIndex, SceneStructureIndex newIndex, string label)
     {
         var (patch, _) = SceneOrderDiff.BuildPatch(oldIndex, newIndex);
@@ -156,20 +157,69 @@ internal static class SceneOrderDiffTests
 
     private static void FallbackWhenTooManyDirtyParents()
     {
-        // 70 parents each with one child, all reordered → >64 dirty → full-array fallback (null patch).
+        // 70 dirty parents (> old 64 cap and >25% dirty) whose child subtrees are unchanged: the patch ships only the
+        // 70 parents' direct child lists and omits all 1400 unchanged leaves, so it is far smaller than the full order.
         var oldChildren = new (string, string[])[70];
         var newChildren = new (string, string[])[70];
+        var leavesByParent = new (string, string[])[70 * 2];
         var roots = new string[70];
         for (var i = 0; i < 70; i++)
         {
-            roots[i] = $"P{i}";
-            oldChildren[i] = ($"P{i}", [$"a{i}", $"b{i}"]);
-            newChildren[i] = ($"P{i}", [$"b{i}", $"a{i}"]);
+            var pid = $"parent-node-{i:D3}";
+            roots[i] = pid;
+            var a = $"child-a-{i:D3}";
+            var b = $"child-b-{i:D3}";
+            oldChildren[i] = (pid, [a, b]);
+            newChildren[i] = (pid, [b, a]);
+            leavesByParent[i * 2] = (a, Enumerable.Range(0, 10).Select(k => $"leaf-{i:D3}-{k:D2}").ToArray());
+            leavesByParent[i * 2 + 1] = (b, Enumerable.Range(0, 10).Select(k => $"leaf-b-{i:D3}-{k:D2}").ToArray());
         }
 
-        var oldI = Index(roots, oldChildren);
-        var newI = Index(roots, newChildren);
-        Assert(SceneOrderDiff.TryComputePatch(oldI, newI, Flatten(newI)) is null, "70 dirty parents → full-array fallback");
+        var oldI = Index(roots, oldChildren.Concat(leavesByParent).ToArray());
+        var newI = Index(roots, newChildren.Concat(leavesByParent).ToArray());
+        var newOrder = Flatten(newI);
+        var patch = SceneOrderDiff.TryComputePatch(oldI, newI, newOrder);
+        Assert(patch is not null, "70 dirty parents with smaller patch → emit patch");
+        Assert(ApplyPatch(oldI, patch!).SequenceEqual(newOrder), "70 dirty parents patch replays to exact new order");
+    }
+
+    private static void FallbackWhenPatchNotSmallerOrSelfCheckFails()
+    {
+        // Self-check passes (removed subtrees never re-flatten), but shipping 30 cleared parent entries plus the
+        // cleared root costs far more JSON bytes than the tiny remaining full order ["r"] → full-array fallback.
+        var removedParents = Enumerable.Range(0, 30).Select(i => $"removed-parent-with-long-id-{i:D3}").ToArray();
+        var oldChildren = new List<(string, string[])> { ("r", removedParents) };
+        foreach (var pid in removedParents)
+        {
+            oldChildren.Add((pid, ["leaf"]));
+        }
+
+        var oldI = Index(["r"], oldChildren.ToArray());
+        var newI = Index(["r"], ("r", []));
+        Assert(SceneOrderDiff.TryComputePatch(oldI, newI, Flatten(newI)) is null,
+            "self-verified patch larger than full array → full-array fallback");
+
+        // CPU guard: >512 dirty parents skip patching even if the patch might otherwise be compact.
+        var manyOld = new (string, string[])[600];
+        var manyNew = new (string, string[])[600];
+        var manyRoots = new string[600];
+        for (var i = 0; i < 600; i++)
+        {
+            manyRoots[i] = $"p{i:D4}";
+            manyOld[i] = (manyRoots[i], [$"a{i:D4}", $"b{i:D4}"]);
+            manyNew[i] = (manyRoots[i], [$"b{i:D4}", $"a{i:D4}"]);
+        }
+
+        var capOld = Index(manyRoots, manyOld);
+        var capNew = Index(manyRoots, manyNew);
+        Assert(SceneOrderDiff.TryComputePatch(capOld, capNew, Flatten(capNew)) is null,
+            "dirty parents above 512 CPU guard → full-array fallback");
+
+        // Self-check failure (newOrder does not match what the patch reconstructs from oldIndex) → null.
+        var smallOld = Index(["R"], ("R", ["a", "b"]));
+        var smallNew = Index(["R"], ("R", ["b", "a"]));
+        Assert(SceneOrderDiff.TryComputePatch(smallOld, smallNew, ["R", "wrong"]) is null,
+            "self-check mismatch → full-array fallback");
     }
 
     private static void NoChangeYieldsEmptyPatch()

@@ -311,10 +311,17 @@ written to disk.
   during normal play and are served from it on later visits without re-downloading. Responses marked `no-store` or
   `X-Spine-Degraded` are never stored, so a temporary degraded stand-in cannot be pinned as the real animation.
 - In addition to the manual predownload buttons on the join picker, a page-lifetime background task downloads
-  catalog items in small unpinned batches during network quiet windows. It pauses on offline, hidden tab, `saveData`
-  or 2G connections, and while a manual predownload is running, and resumes automatically when idle returns.
+  catalog items in small unpinned batches (at most 2 items / 512 KiB) during network quiet windows. It yields
+  immediately (aborting the in-flight batch with a 6 s cooldown) when WebSocket or other non-prefetch traffic arrives,
+  pauses when the passively measured ping RTT exceeds 120 ms, and also pauses on offline, hidden tab, `saveData` or 2G
+  connections, and while a manual predownload is running. It never sends its own ping probes.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
-  qualifier is present; unqualified core URLs still require revalidation.
+  qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
+  IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.
+- Classic mirror scene flow control adapts its ACK timeout probe window between 350 ms and 1500 ms from the smoothed
+  observed ACK turnaround (`3 ×` smoothed RTT, falling back to 1500 ms before a sample exists). Order structure
+  updates prefer the incremental `orderPatch` whenever it self-verifies and serializes strictly smaller than the full
+  `orderedIds` array, capped at 512 dirty parents to bound diff work.
 
 Consumers must not infer a representation from a filename or add their own resource aliases.
 

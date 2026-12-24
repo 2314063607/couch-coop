@@ -13,11 +13,27 @@ export const CACHED_IMAGE_BLOB_BUDGET_BYTES = 384 * 1024 * 1024;
 
 type BlobEntry = { blobUrl: string; bytes: number; used: number };
 
+// Lookup index only: evicting an entry drops the index, never the blob URL itself, because live DOM/CSS
+// references may still point at that URL. Every created blob URL stays valid until pagehide releases them all.
 const blobs = new Map<string, BlobEntry>();
+const allBlobUrls = new Set<string>();
 const pending = new Map<string, Promise<string>>();
 let totalBytes = 0;
 let clock = 0;
 let budgetBytes = CACHED_IMAGE_BLOB_BUDGET_BYTES;
+
+function releaseAllBlobsOnPageHide(): void {
+  for (const blobUrl of allBlobUrls) {
+    try { URL.revokeObjectURL(blobUrl); } catch { /* already revoked */ }
+  }
+  allBlobUrls.clear();
+  blobs.clear();
+  totalBytes = 0;
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("pagehide", releaseAllBlobsOnPageHide, { once: true });
+}
 
 // The logical URL each <img> was most recently asked to show — guards async resolution against
 // a later reassignment landing on a reused element.
@@ -44,15 +60,7 @@ export function peekCachedImageBlobUrl(url: string): string | null {
   return entry.blobUrl;
 }
 
-function storeBlob(key: string, blobUrl: string, byteLength: number): void {
-  const existing = blobs.get(key);
-  if (existing) {
-    totalBytes -= existing.bytes;
-    try { URL.revokeObjectURL(existing.blobUrl); } catch { /* already revoked */ }
-  }
-  blobs.set(key, { blobUrl, bytes: byteLength, used: ++clock });
-  totalBytes += byteLength;
-  // Keep at least the newest entry even if one asset alone exceeds the budget.
+function evictIndexOverBudget(): void {
   while (totalBytes > budgetBytes && blobs.size > 1) {
     let oldestKey: string | null = null;
     let oldestUsed = Infinity;
@@ -66,8 +74,19 @@ function storeBlob(key: string, blobUrl: string, byteLength: number): void {
     const victim = blobs.get(oldestKey)!;
     blobs.delete(oldestKey);
     totalBytes -= victim.bytes;
-    try { URL.revokeObjectURL(victim.blobUrl); } catch { /* already revoked */ }
   }
+}
+
+function storeBlob(key: string, blobUrl: string, byteLength: number): void {
+  allBlobUrls.add(blobUrl);
+  const existing = blobs.get(key);
+  if (existing) {
+    totalBytes -= existing.bytes;
+  }
+  blobs.set(key, { blobUrl, bytes: byteLength, used: ++clock });
+  totalBytes += byteLength;
+  // Keep at least the newest index entry even if one asset alone exceeds the budget.
+  evictIndexOverBudget();
 }
 
 /**
@@ -187,9 +206,6 @@ export function applyCssPropertyWithBlobs(
 // --- test seams (never called in production) -----------------------------------------------------------------
 
 export function __clearCachedImageBlobsForTest(): void {
-  for (const entry of blobs.values()) {
-    try { URL.revokeObjectURL(entry.blobUrl); } catch { /* ignore */ }
-  }
   blobs.clear();
   pending.clear();
   totalBytes = 0;
@@ -199,12 +215,5 @@ export function __clearCachedImageBlobsForTest(): void {
 
 export function __setCachedImageBlobBudgetForTest(bytes: number): void {
   budgetBytes = bytes;
-  while (totalBytes > budgetBytes && blobs.size > 1) {
-    const oldestKey = blobs.keys().next().value as string | undefined;
-    if (oldestKey === undefined) break;
-    const victim = blobs.get(oldestKey)!;
-    blobs.delete(oldestKey);
-    totalBytes -= victim.bytes;
-    try { URL.revokeObjectURL(victim.blobUrl); } catch { /* ignore */ }
-  }
+  evictIndexOverBudget();
 }

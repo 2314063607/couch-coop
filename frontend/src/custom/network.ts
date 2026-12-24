@@ -7,6 +7,52 @@ export const NETWORK_RETRY_MAX_DELAY_MS = 800;
 
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
+const realtimeListeners = new Set<() => void>();
+const pendingPings = new Map<number, number>();
+let lastMeasuredRttMs: number | null = null;
+
+/** Subscribe to realtime (non-precache) traffic: WebSocket inbound frames and non-precache cache misses. */
+export function subscribeRealtimeActivity(listener: () => void): () => void {
+  realtimeListeners.add(listener);
+  return () => { realtimeListeners.delete(listener); };
+}
+
+/** Latest network RTT passively observed from existing ping/pong frames (never sends a probe itself). */
+export function getMeasuredRttMs(): number | null {
+  return lastMeasuredRttMs;
+}
+
+function notifyRealtimeActivity(): void {
+  for (const listener of realtimeListeners) {
+    try { listener(); } catch { /* A subscriber failure must never disrupt network delivery. */ }
+  }
+}
+
+function trackSentPing(data: unknown): void {
+  if (typeof data !== "string" || data.length > 160 || !data.startsWith('{"type":"ping"')) return;
+  try {
+    const ping = JSON.parse(data) as { t0?: unknown };
+    if (typeof ping.t0 !== "number" || !Number.isFinite(ping.t0)) return;
+    if (pendingPings.size >= 32) pendingPings.clear();
+    pendingPings.set(ping.t0, performance.now());
+  } catch { /* Ignore non-JSON control payloads. */ }
+}
+
+function observePongRtt(data: unknown): void {
+  if (typeof data !== "string" || data.length > 256 || !data.startsWith('{"type":"pong"')) return;
+  try {
+    const pong = JSON.parse(data) as { t0?: unknown; mainThread?: unknown };
+    if (typeof pong.t0 !== "number") return;
+    const sentAt = pendingPings.get(pong.t0);
+    if (sentAt === undefined) return;
+    pendingPings.delete(pong.t0);
+    if (pong.mainThread !== true) {
+      const rtt = performance.now() - sentAt;
+      if (rtt >= 0 && rtt < 30_000) lastMeasuredRttMs = rtt;
+    }
+  } catch { /* Ignore non-JSON control payloads. */ }
+}
+
 export function installNetwork(report: (delta: TrafficDelta) => void): void {
   const originalFetch = globalThis.fetch.bind(globalThis);
   type SharedRequest = { controller: AbortController; waiters: number; promise: Promise<Response> };
@@ -119,6 +165,8 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
 
     let shared = inFlight.get(key);
     if (!shared) {
+      // Precache downloads hit /custom/cache/ URLs; any other cache-key miss is realtime asset demand.
+      if (!url.pathname.startsWith("/custom/cache/")) notifyRealtimeActivity();
       const controller = new AbortController();
       const entry: SharedRequest = { controller, waiters: 0, promise: Promise.resolve(new Response()) };
       entry.promise = Promise.resolve().then(() => fetchShared(request, controller)).then(response => {
@@ -145,12 +193,17 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
   globalThis.WebSocket = class extends NativeSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols);
-      this.addEventListener("message", event => report({ received: size(event.data) }));
+      this.addEventListener("message", event => {
+        report({ received: size(event.data) });
+        observePongRtt(event.data);
+        notifyRealtimeActivity();
+      });
       this.addEventListener("open", () => { if (this.extensions.includes("permessage-deflate")) report({ compressed: 1 }); });
     }
     override send(data: string | Blob | BufferSource): void {
       super.send(data);
       report({ sent: size(data) });
+      trackSentPing(data);
     }
   };
   if (typeof PerformanceObserver !== "undefined") {

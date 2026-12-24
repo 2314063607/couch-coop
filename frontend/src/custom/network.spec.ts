@@ -11,8 +11,10 @@ vi.mock("./assetCache", async importOriginal => {
 });
 
 import {
+  getMeasuredRttMs,
   installNetwork,
-  NETWORK_RETRY_BASE_DELAY_MS
+  NETWORK_RETRY_BASE_DELAY_MS,
+  subscribeRealtimeActivity
 } from "./network";
 
 class FakeWebSocket extends EventTarget {
@@ -189,5 +191,70 @@ describe("resource request single-flight", () => {
 
     expect(await (await fetch(`http://host/resources/sha256/${hash}`)).text()).toBe("recovered");
     expect(nativeFetch).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("subscribeRealtimeActivity", () => {
+  it("fires synchronously on WebSocket message and supports unsubscribe without blocking peers", () => {
+    const first = vi.fn(() => { throw new Error("boom"); });
+    const second = vi.fn();
+    const unsubscribeFirst = subscribeRealtimeActivity(first);
+    const unsubscribeSecond = subscribeRealtimeActivity(second);
+    try {
+      const socket = new WebSocket("ws://host/seat");
+      socket.dispatchEvent(new MessageEvent("message", { data: "scene-delta" }));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+
+      unsubscribeFirst();
+      socket.dispatchEvent(new MessageEvent("message", { data: new ArrayBuffer(8) }));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribeFirst();
+      unsubscribeSecond();
+    }
+  });
+
+  it("fires once per real non-precache cache-key miss, not on hits, shared waiters, or /custom/cache/ URLs", async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeRealtimeActivity(listener);
+    try {
+      nativeFetch.mockResolvedValue(new Response("asset", { status: 200 }));
+      const missUrl = `http://host/resources/sha256/${hash}`;
+      const [first, second] = await Promise.all([fetch(missUrl), fetch(missUrl)]);
+      await first.text();
+      await second.text();
+      expect(nativeFetch).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Local IndexedDB hit does not reach originalFetch and must not fire.
+      cache.readAsset.mockResolvedValueOnce({ bytes: new TextEncoder().encode("local").buffer, type: "image/png", used: 1 });
+      await (await fetch(`http://host/resources/sha256/${hash}?b=other`)).text();
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Precache-owned /custom/cache/ URLs are excluded even though assetKey recognizes them and misses.
+      await (await fetch(`http://host/custom/cache/stream/${hash}`)).text();
+      await (await fetch(`http://host/custom/cache/res/${hash}?b=v1`)).text();
+      expect(nativeFetch).toHaveBeenCalledTimes(3);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("passively measures network RTT from existing ping/pong envelopes without sending probes", () => {
+    const socket = new WebSocket("ws://host/host");
+    const pong = new MessageEvent("message", { data: JSON.stringify({ type: "pong", t0: 12_345 }) });
+    const spy = vi.spyOn(socket, "send");
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValueOnce(1_000).mockReturnValueOnce(1_180);
+    try {
+      socket.send(JSON.stringify({ type: "ping", t0: 12_345 }));
+      expect(spy).toHaveBeenCalledTimes(1); // only the game's own ping went out
+      socket.dispatchEvent(pong);
+      expect(getMeasuredRttMs()).toBe(180);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

@@ -7,6 +7,11 @@ namespace CouchCoop.Mod.Server;
 
 public sealed partial class CouchCoopWebSocketConnection
 {
+    // Smoothed scene-ack round-trip interval in ms (0 = unknown yet). Guarded by _sceneLock. Also tracks when
+    // the first unacknowledged wire send of the current batch went out; the next scene-ack closes the sample.
+    private double _sceneSmoothedAckMs;
+    private long _pendingAckSampleSinceMs;
+
     // Broadcast entry point for a scene delta (the mirror transport). Coalescing + non-blocking: fold the
     // delta's changed/removed ids into the pending accumulator and (once the keyframe is sent) kick the drain
     // if it isn't already running. The producer runs on the game thread and must not stall on a slow client.
@@ -29,7 +34,7 @@ public sealed partial class CouchCoopWebSocketConnection
 
             // Self-heal: if a render-ack was lost, grant one probe credit after the timeout. A real ack can then
             // restore the window gradually without filling a congested TCP queue with an immediate burst.
-            if (SceneStreamFlowPolicy.AckTimedOut(_sceneCredits, Environment.TickCount64 - _lastSceneSendMs))
+            if (SceneStreamFlowPolicy.AckTimedOut(_sceneCredits, Environment.TickCount64 - _lastSceneSendMs, _sceneSmoothedAckMs))
             {
                 _sceneCredits = SceneStreamFlowPolicy.GrantTimeoutProbe(_sceneCredits);
             }
@@ -94,6 +99,8 @@ public sealed partial class CouchCoopWebSocketConnection
                 _sceneReady = false;
                 _scenePending = false;
                 _sceneCoalescer.Reset();
+                _sceneSmoothedAckMs = 0;
+                _pendingAckSampleSinceMs = 0;
             }
 
             SyncStreamingRegistration();
@@ -125,6 +132,8 @@ public sealed partial class CouchCoopWebSocketConnection
             // A gate-off mid-flight can strand the send window; re-grant it so the re-enabled stream
             // isn't stalled until the self-heal timeout.
             _sceneCredits = MaxSceneCredits;
+            _sceneSmoothedAckMs = 0;
+            _pendingAckSampleSinceMs = 0;
             _sceneReady = false;
             _streamAccessGeneration = generation;
             _streamWatchEpoch = watchEpoch;
@@ -231,6 +240,22 @@ public sealed partial class CouchCoopWebSocketConnection
         var startPump = false;
         lock (_sceneLock)
         {
+            if (_pendingAckSampleSinceMs > 0)
+            {
+                var now = Environment.TickCount64;
+                var sampleMs = now - _pendingAckSampleSinceMs;
+                _pendingAckSampleSinceMs = 0;
+                // One sample per in-flight batch (an ack may cover several frames, or close a window holding a
+                // newer send). Ignore stalls > 5s (e.g. background-tab suspension) so they don't skew the timeout.
+                if (sampleMs > 0 && sampleMs <= 5000)
+                {
+                    var clampedSample = Math.Clamp((double)sampleMs, 20.0, 5000.0);
+                    _sceneSmoothedAckMs = _sceneSmoothedAckMs <= 0
+                        ? clampedSample
+                        : _sceneSmoothedAckMs * 0.7 + clampedSample * 0.3;
+                }
+            }
+
             _sceneCredits = SceneStreamFlowPolicy.GrantCreditAfterAck(_sceneCredits);
             if (_sceneReady && _scenePending && !_scenePumpRunning)
             {
@@ -351,7 +376,15 @@ public sealed partial class CouchCoopWebSocketConnection
                 {
                     if (AllowsSceneFrame(generation, watchEpoch, presentationEpoch, presentationRevision))
                     {
-                        if (!sent) _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
+                        if (!sent)
+                        {
+                            _sceneCredits = SceneStreamFlowPolicy.RestoreUnsentCredit(_sceneCredits);
+                        }
+                        else if (_pendingAckSampleSinceMs <= 0)
+                        {
+                            _pendingAckSampleSinceMs = Environment.TickCount64;
+                        }
+
                         creditSpent = false;
                         _sceneDrainFaults = 0;
                     }

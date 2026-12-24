@@ -1,12 +1,45 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installAutoPrecache, pickAutoBatch } from "./autoPrecache";
-import { traffic } from "./traffic";
+import {
+  AUTO_BATCH_MAX_BYTES,
+  AUTO_BATCH_MAX_ITEMS,
+  AUTO_MAX_RTT_MS,
+  AUTO_QUIET_MS,
+  POST_ABORT_QUIET_MS,
+  installAutoPrecache,
+  pickAutoBatch
+} from "./autoPrecache";
 
+const KiB = 1024;
 const item = (key: string, bytes = 1024, renderer = "classic") => ({
   url: renderer === "stream" ? `/custom/cache/stream/${key}` : `/custom/cache/res/${key}?b=v1`,
   key,
   bytes
 });
+
+function activityHarness() {
+  let cb: (() => void) | undefined;
+  const unsubscribe = vi.fn();
+  return {
+    emit: () => { cb?.(); },
+    subscribe: vi.fn((listener: () => void) => {
+      cb = listener;
+      return () => { cb = undefined; unsubscribe(); };
+    }),
+    unsubscribe
+  };
+}
+
+const catalogOf = (items: ReturnType<typeof item>[]) => async (
+  _signal?: AbortSignal, renderer = "classic"
+) => ({
+  scope: renderer === "stream" ? "host-cached-stream-resources" : "host-cached-resources",
+  items: renderer === "classic" ? items.filter(i => !i.url.startsWith("/custom/cache/stream/")) : items.filter(i => i.url.startsWith("/custom/cache/stream/")),
+  totalBytes: items.reduce((sum, i) => sum + i.bytes, 0)
+});
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
 
 describe("auto background predownload", () => {
   beforeEach(() => {
@@ -15,67 +48,274 @@ describe("auto background predownload", () => {
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it("packs small batches within item and byte budgets", () => {
-    const items = [item("a", 10), item("big", 999), item("b", 8), item("c", 8)];
-    expect(pickAutoBatch(items, 3, 20).map(i => i.key)).toEqual(["a", "b"]);
+  it("packs small batches within the 2-item / 512 KiB budgets and skips oversized items", () => {
+    expect(AUTO_BATCH_MAX_ITEMS).toBe(2);
+    expect(AUTO_BATCH_MAX_BYTES).toBe(512 * 1024);
+    expect(AUTO_QUIET_MS).toBe(4_000);
+    expect(POST_ABORT_QUIET_MS).toBe(6_000);
+
+    const items = [
+      item("a", 200 * KiB), item("huge", 600 * KiB), item("b", 300 * KiB), item("c", 100 * KiB)
+    ];
+    const batch = pickAutoBatch(items);
+    expect(batch.map(i => i.key)).toEqual(["a", "b"]);
+    expect(batch.reduce((sum, i) => sum + i.bytes, 0)).toBeLessThanOrEqual(AUTO_BATCH_MAX_BYTES);
+
+    // Oversized single item is skipped while later small items still fit the byte budget.
+    expect(pickAutoBatch([item("big", 300 * KiB), item("bigger", 300 * KiB), item("ok", 200 * KiB)], 5)
+      .map(i => i.key)).toEqual(["big", "ok"]);
+    expect(pickAutoBatch([item("exact", 512 * KiB)]).map(i => i.key)).toEqual(["exact"]);
+    expect(pickAutoBatch([item("only-big", 512 * KiB + 1)])).toEqual([]);
   });
 
-  it("prefetches missing items in idle windows with pin:false and waits through busy traffic", async () => {
+  it("prefetches missing items in quiet windows with pin:false and small batches", async () => {
     const stored = new Set<string>();
-    const loadCatalog = vi.fn(async (_s?: AbortSignal, renderer = "classic") => ({
-      scope: renderer === "stream" ? "host-cached-stream-resources" : "host-cached-resources",
-      items: renderer === "classic" ? [item("a"), item("b")] : [item("c", 1024, "stream")],
-      totalBytes: 3 * 1024
-    }));
-    const precache = vi.fn(async (catalog: { items: { key: string }[] },
+    const loadCatalog = vi.fn(catalogOf([item("a"), item("b"), item("c", 1024, "stream")]));
+    const precache = vi.fn(async (catalog: { items: { key: string }[]; totalBytes: number },
       _signal?: AbortSignal, _progress?: unknown, _options?: { pin?: boolean }) => {
       for (const entry of catalog.items) stored.add(entry.key);
       return { items: catalog.items.length, bytes: catalog.items.length * 1024,
         totalItems: catalog.items.length, totalBytes: catalog.items.length * 1024, partial: false };
     });
     const persist = vi.fn(async () => true);
+    const activity = activityHarness();
     const stop = installAutoPrecache({
-      quietMs: 1000,
       loadCatalog: loadCatalog as never,
       precache: precache as never,
       hasAsset: async key => stored.has(key),
       isManualRunning: () => false,
-      persist
+      persist,
+      subscribeActivity: activity.subscribe,
+      getMeasuredRttMs: () => null
     });
     try {
+      window.dispatchEvent(new Event("keydown"));
       window.dispatchEvent(new Event("pointerdown"));
       expect(persist).toHaveBeenCalledTimes(1);
 
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS - 1);
       expect(precache).not.toHaveBeenCalled();
-      traffic.received += 128; // network traffic resets the quiet window
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.advanceTimersByTimeAsync(900);
-      expect(precache).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+      expect(precache.mock.calls[0]![0].items.length).toBeLessThanOrEqual(2);
 
-      // Quiet long enough for classic batch, post-batch settle, then stream batch.
-      for (let i = 0; i < 12; i++) await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS);
+      await flushMicrotasks();
       expect(stored.size).toBe(3);
-      for (const call of precache.mock.calls) expect(call[3]).toMatchObject({ pin: false });
+      for (const call of precache.mock.calls) {
+        expect(call[3]).toMatchObject({ pin: false });
+        expect(call[0].items.length).toBeLessThanOrEqual(2);
+        expect(call[0].totalBytes).toBeLessThanOrEqual(AUTO_BATCH_MAX_BYTES);
+      }
+      stop();
+      expect(activity.unsubscribe).toHaveBeenCalledTimes(1);
     } finally { stop(); }
   });
 
-  it("stays paused while offline or on a metered/2g connection", async () => {
-    vi.stubGlobal("navigator", { onLine: true, connection: { effectiveType: "2g", saveData: false } });
+  it("stops quietly when only items above the per-batch byte cap remain missing", async () => {
+    const loadCatalog = vi.fn(catalogOf([item("huge", AUTO_BATCH_MAX_BYTES + 1)]));
     const precache = vi.fn();
+    const activity = activityHarness();
     const stop = installAutoPrecache({
-      quietMs: 500,
-      loadCatalog: vi.fn(async () => ({ scope: "host-cached-resources", items: [item("a")], totalBytes: 4 })) as never,
+      loadCatalog: loadCatalog as never,
       precache: precache as never,
       hasAsset: async () => false,
       isManualRunning: () => false,
-      persist: vi.fn(async () => true)
+      persist: vi.fn(async () => true),
+      subscribeActivity: activity.subscribe,
+      getMeasuredRttMs: () => null
     });
     try {
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await flushMicrotasks();
       expect(precache).not.toHaveBeenCalled();
+      expect(loadCatalog).toHaveBeenCalledTimes(2); // classic + stream once, no spin
+
+      activity.emit();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(precache).not.toHaveBeenCalled();
+      expect(loadCatalog).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it("resets the single idle debounce timer on external activity and waits quietMs of silence", async () => {
+    const precache = vi.fn(async (catalog: { items: { key: string }[] }) => ({
+      items: catalog.items.length, bytes: 0, totalItems: catalog.items.length, totalBytes: 0, partial: false
+    }));
+    const activity = activityHarness();
+    const stop = installAutoPrecache({
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activity.subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(3_000);
+      activity.emit();
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS - 1);
+      expect(precache).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it("immediately aborts an in-flight batch on external realtime activity and does not restart during cooldown", async () => {
+    const signals: AbortSignal[] = [];
+    const precache = vi.fn((_catalog: unknown, signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      signals.push(signal!);
+      const fail = () => reject(new DOMException("aborted", "AbortError"));
+      if (signal?.aborted) fail();
+      else signal?.addEventListener("abort", fail, { once: true });
+    }));
+    const loadCatalog = vi.fn(catalogOf([item("a", 100 * KiB), item("b", 100 * KiB)]));
+    const activity = activityHarness();
+    const stop = installAutoPrecache({
+      loadCatalog: loadCatalog as never,
+      precache: precache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activity.subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+      expect(signals[0]!.aborted).toBe(false);
+
+      activity.emit(); // e.g. a WebSocket delta frame arrives mid-download
+      expect(signals[0]!.aborted).toBe(true); // synchronous abort, before any timer runs
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+
+      await vi.advanceTimersByTimeAsync(POST_ABORT_QUIET_MS - 1);
+      expect(precache).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(2);
+      expect(signals[1]!.aborted).toBe(false);
+    } finally { stop(); }
+  });
+
+  it("does not start when measured RTT exceeds 120ms and resumes when RTT recovers, while unknown RTT is allowed", async () => {
+    let rtt = 180;
+    const precache = vi.fn(async (catalog: { items: { key: string }[] }) => ({
+      items: catalog.items.length, bytes: 0, totalItems: catalog.items.length, totalBytes: 0, partial: false
+    }));
+    const activity = activityHarness();
+    const stop = installAutoPrecache({
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activity.subscribe,
+      getMeasuredRttMs: () => rtt
+    });
+    try {
+      expect(AUTO_MAX_RTT_MS).toBe(120);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(precache).not.toHaveBeenCalled();
+
+      rtt = 120; // exactly at threshold is still allowed
+      activity.emit();
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+
+    vi.stubGlobal("navigator", { onLine: true, connection: { effectiveType: "4g", saveData: false } });
+    const zeroRttPrecache = vi.fn(async () => ({ items: 1, bytes: 1024, totalItems: 1, totalBytes: 1024, partial: false }));
+    const stopZero = installAutoPrecache({
+      loadCatalog: catalogOf([item("z")]) as never,
+      precache: zeroRttPrecache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      getMeasuredRttMs: () => 0
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS + 100);
+      await flushMicrotasks();
+      expect(zeroRttPrecache).toHaveBeenCalledTimes(1); // rtt <= 0 means unmeasured and does not block
+    } finally { stopZero(); }
+  });
+
+  it("stays paused on saveData or 2g connections and while offline", async () => {
+    for (const connection of [{ effectiveType: "4g", saveData: true }, { effectiveType: "2g", saveData: false }]) {
+      vi.stubGlobal("navigator", { onLine: true, connection });
+      const precache = vi.fn();
+      const stop = installAutoPrecache({
+        quietMs: 500,
+        loadCatalog: vi.fn(catalogOf([item("a")])) as never,
+        precache: precache as never,
+        hasAsset: async () => false,
+        isManualRunning: () => false,
+        persist: vi.fn(async () => true),
+        subscribeActivity: activityHarness().subscribe,
+        getMeasuredRttMs: () => null
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(precache).not.toHaveBeenCalled();
+      } finally { stop(); }
+    }
+
+    vi.stubGlobal("navigator", { onLine: true, connection: { effectiveType: "4g", saveData: false } });
+    const offlinePrecache = vi.fn(async (catalog: { items: { key: string }[] }) => ({
+      items: catalog.items.length, bytes: 0, totalItems: catalog.items.length, totalBytes: 0, partial: false
+    }));
+    const stopOffline = installAutoPrecache({
+      quietMs: 1_000,
+      loadCatalog: vi.fn(catalogOf([item("a")])) as never,
+      precache: offlinePrecache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
       window.dispatchEvent(new Event("offline"));
       await vi.advanceTimersByTimeAsync(20_000);
+      expect(offlinePrecache).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      expect(offlinePrecache).toHaveBeenCalledTimes(1);
+    } finally { stopOffline(); }
+  });
+
+  it("keeps manual predownload and hidden document pauses", async () => {
+    const precache = vi.fn();
+    let manual = true;
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const stop = installAutoPrecache({
+      quietMs: 1_000,
+      loadCatalog: vi.fn(catalogOf([item("a")])) as never,
+      precache: precache as never,
+      hasAsset: async () => false,
+      isManualRunning: () => manual,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(precache).not.toHaveBeenCalled();
+      manual = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(10_000);
       expect(precache).not.toHaveBeenCalled();
     } finally { stop(); }
   });

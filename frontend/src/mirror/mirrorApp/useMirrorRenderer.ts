@@ -1,4 +1,4 @@
-import { computed, defineAsyncComponent, ref, shallowRef, watch, type Component, type Ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch, type Component, type Ref } from "vue";
 
 import { shouldUseFixedChrome, usePortraitViewport } from "@/composables/usePortraitViewport";
 import { translate as t } from "@/i18n";
@@ -9,7 +9,9 @@ import { mirrorSettings } from "@/mirror/mirrorSettings";
 import type MirrorView from "@/mirror/MirrorView.vue";
 import {
   currentSeatRendererRequestFor,
+  installRenderStreamDiagnostics,
   RENDER_STREAM_STAGE_LOAD_TIMEOUT_MS,
+  recordRenderStreamDiagnostic,
   streamSeatAspect,
   parseLanOffer,
   renderStreamAvailability,
@@ -17,6 +19,7 @@ import {
   renderStreamContext,
   sessionRenderStreamEndpoint,
   stopRenderStream,
+  retryRenderStream,
   syncRuntimeRenderer
 } from "@/mirror/renderStreamAvailability";
 import { renderStreamCoreConfig } from "@/mirror/renderStreamCore";
@@ -25,6 +28,27 @@ import { sceneAblation } from "@/mirror/sceneAblation";
 import type { MirrorState } from "@/mirror/sceneTree";
 import { streamSeatWidth, useStreamSeatWidth } from "@/mirror/streamSeatWidth";
 import type { BrowserSessionEnvelope, MirrorScreenKind } from "@/protocol/browserEnvelope";
+
+/** Bounded backoff ladder for transient stream failures; one entry per automatic retry, then manual Try again. */
+export const RENDER_STREAM_AUTO_RETRY_DELAYS_MS = [3_000, 10_000, 20_000] as const;
+
+/** Whether a stop reason looks like a passing network/server stall rather than a configuration/protocol refusal. */
+export function isTransientRenderStreamFailure(reason: string): boolean {
+  if (reason === "core-load-failed" || reason.startsWith("core-load-failed:")) {
+    return !reason.includes("stale core");
+  }
+  if (reason === "stage-load-failed" || reason.startsWith("stage-load-failed:")) return true;
+  if (reason === "stream session refresh timed out" || reason === "descriptor gone" || reason === "ended") return true;
+  if (reason === "live-connect-failed") return true;
+  if (reason.startsWith("live-connect-failed: ")) {
+    // The stage already spent its one descriptor refresh for `unauthorized`.
+    return reason !== "live-connect-failed: unauthorized";
+  }
+  if (reason === "resource-unavailable" || reason.startsWith("resource-unavailable:")) {
+    return /\b(?:502|503|504)\b/.test(reason);
+  }
+  return false;
+}
 
 export function useMirrorRenderer(options: {
   readonly activeClient: MirrorClient;
@@ -49,6 +73,50 @@ export function useMirrorRenderer(options: {
     joined, directView, status, revision, joinSession, hostSession, joinInfo, mirrorScreen, pendingName, urlSeatIntent,
     mirrorState, presentationTarget, onFirstSceneFramePresented, pushServerSettings
   } = options;
+
+  installRenderStreamDiagnostics();
+  let autoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoRetryCount = 0;
+  let runningAutoRetry = false;
+
+  function resetAutoRetry(): void {
+    if (autoRetryTimer !== null) {
+      clearTimeout(autoRetryTimer);
+      autoRetryTimer = null;
+    }
+    autoRetryCount = 0;
+  }
+
+  function scheduleAutoRetry(reason: string): void {
+    if (autoRetryTimer !== null || mirrorSettings.renderer !== "stream") return;
+    const delay = RENDER_STREAM_AUTO_RETRY_DELAYS_MS[autoRetryCount];
+    if (delay === undefined) {
+      recordRenderStreamDiagnostic("auto-retry-exhausted", `${autoRetryCount} retries used; last failure: ${reason}`);
+      return;
+    }
+    autoRetryCount += 1;
+    const attemptNumber = autoRetryCount;
+    recordRenderStreamDiagnostic("auto-retry-scheduled", `retry ${attemptNumber}/${RENDER_STREAM_AUTO_RETRY_DELAYS_MS.length} in ${delay}ms: ${reason}`);
+    autoRetryTimer = setTimeout(() => {
+      autoRetryTimer = null;
+      if (options.unmounted || mirrorSettings.renderer !== "stream" || renderStreamContext.stopped === null) return;
+      recordRenderStreamDiagnostic("auto-retry", `retry ${attemptNumber}: ${reason}`);
+      runningAutoRetry = true;
+      try {
+        retryRenderStream(mirrorSettings);
+      } finally {
+        runningAutoRetry = false;
+      }
+    }, delay);
+  }
+
+  // A manual Try again bumps retryRequest; only our own timer-driven call preserves the backoff budget.
+  watch(() => renderStreamContext.retryRequest, () => {
+    if (!runningAutoRetry) resetAutoRetry();
+  }, { flush: "sync" });
+  watch(() => mirrorSettings.renderer, () => resetAutoRetry(), { flush: "sync" });
+  watch(() => renderStreamContext.firstFrame, (drawn) => { if (drawn) resetAutoRetry(); }, { flush: "sync" });
+  onBeforeUnmount(resetAutoRetry);
 
   const hasScene = () => mirrorState.value.orderedIds.length > 0;
 
@@ -437,6 +505,8 @@ export function useMirrorRenderer(options: {
   function onRenderStreamEnded(attempt: number, reason = "ended"): void {
     if (options.unmounted || attempt !== stageAttempt.value || renderStreamContext.stopped !== null) return;
     const request = rendererRequests.get(options.activeClient);
+    // A temporarily disconnected control socket cannot answer a session-refresh. Stop this client and enter the
+    // bounded auto-retry ladder (for a transient reason, 3 s before the first retry) instead of a permanent stop.
     if (mirrorSettings.renderStreamUrl !== null || request?.renderer !== "stream"
       || options.activeClient.status !== "connected" || renderStreamEndpoint.value === null) {
       onRenderStreamFailed(reason, attempt);
@@ -454,6 +524,7 @@ export function useMirrorRenderer(options: {
     if (options.unmounted || attempt !== stageAttempt.value || renderStreamContext.stopped !== null) return;
     stopRenderStream(reason, mirrorSettings);
     requestSeatRenderer(options.activeClient, "mirror");
+    if (isTransientRenderStreamFailure(reason)) scheduleAutoRetry(reason);
   }
 
   // Watch intent is independent of whether a compatible scene can be admitted yet. Apply it to replacement

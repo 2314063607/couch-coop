@@ -157,4 +157,38 @@ describe("orphan hold", () => {
 
     expect(visiblyRendered(stage, "stray"), "still hidden — the game says so").toBe(false);
   });
+
+  it("re-derives structure when an existing node's orphan status changes without an order field", () => {
+    const { stage, renderer } = harness();
+    const state = createMirrorState();
+    full(state, [node("root", null), node("stray", "ghost")], ["root", "stray"]);
+    renderer.reconcile(state);
+    expect(visiblyRendered(stage, "stray")).toBe(false);
+
+    const orderBefore = state.orderedIds;
+    applySceneDelta(
+      state,
+      parseSceneDelta({
+        type: "scene-delta", full: false, screenType: "event",
+        upserts: [node("stray", "root")]
+      })!
+    );
+    expect(state.orderedIds).not.toBe(orderBefore);
+    renderer.reconcile(state);
+    expect(visiblyRendered(stage, "stray")).toBe(true);
+  });
+
+  it("keeps order reference unchanged for an ordinary parent-preserving transform upsert", () => {
+    const s = createMirrorState();
+    full(s, [node("root", null), node("child", "root")], ["root", "child"]);
+    const before = s.orderedIds;
+    applySceneDelta(
+      s,
+      parseSceneDelta({
+        type: "scene-delta", full: false, screenType: "event",
+        upserts: [{ id: "child", parentId: "root", visible: true, transform: { xAxis: { x: 1, y: 0 }, yAxis: { x: 0, y: 1 }, origin: { x: 12, y: 34 } } }]
+      })!
+    );
+    expect(s.orderedIds).toBe(before);
+  });
 });

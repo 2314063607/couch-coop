@@ -1,14 +1,14 @@
-import { watch } from "vue";
 import { hasAsset, requestCachePersistence } from "./assetCache";
 import { isManualPrecacheRunning, loadCatalog, precache, type CacheRenderer, type CatalogItem } from "./precache";
-import { traffic } from "./traffic";
+import { getMeasuredRttMs, subscribeRealtimeActivity } from "./network";
 import { whenAssetVersion } from "@/join/assetVersion";
 
-// Automatic background predownload paced by network quiet windows (event-driven debounce, never a poll).
+// Automatic background predownload paced by realtime-traffic quiet windows (one-shot debounce, never a poll).
 export const AUTO_QUIET_MS = 4_000;
-export const AUTO_BATCH_MAX_ITEMS = 4;
-export const AUTO_BATCH_MAX_BYTES = 24 * 1024 * 1024;
-export const AUTO_POST_BATCH_SETTLE_MS = 1_500;
+export const AUTO_BATCH_MAX_ITEMS = 2;
+export const AUTO_BATCH_MAX_BYTES = 512 * 1024;
+export const POST_ABORT_QUIET_MS = 6_000;
+export const AUTO_MAX_RTT_MS = 120;
 
 export type AutoPrecacheDeps = {
   loadCatalog: typeof loadCatalog;
@@ -16,10 +16,13 @@ export type AutoPrecacheDeps = {
   hasAsset: (key: string) => Promise<boolean>;
   isManualRunning: () => boolean;
   persist: () => Promise<unknown>;
+  subscribeActivity: (listener: () => void) => () => void;
+  getMeasuredRttMs: () => number | null;
 };
 
 const defaultDeps: AutoPrecacheDeps = {
-  loadCatalog, precache, hasAsset, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence
+  loadCatalog, precache, hasAsset, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
+  subscribeActivity: subscribeRealtimeActivity, getMeasuredRttMs
 };
 
 export function pickAutoBatch(items: CatalogItem[], maxItems = AUTO_BATCH_MAX_ITEMS,
@@ -35,19 +38,22 @@ export function pickAutoBatch(items: CatalogItem[], maxItems = AUTO_BATCH_MAX_IT
   return batch;
 }
 
-export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { quietMs?: number } = {}): () => void {
+export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
+  quietMs?: number;
+  postAbortQuietMs?: number;
+} = {}): () => void {
   const deps: AutoPrecacheDeps = { ...defaultDeps, ...overrides };
   const quietMs = overrides.quietMs ?? AUTO_QUIET_MS;
+  const postAbortQuietMs = overrides.postAbortQuietMs ?? POST_ABORT_QUIET_MS;
   const doc = typeof document !== "undefined" ? document : undefined;
   const win = typeof window !== "undefined" ? window : undefined;
   if (!win || !doc) return () => { };
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let postBatchTimer: ReturnType<typeof setTimeout> | undefined;
   let batchAbort: AbortController | undefined;
   let running = false;
-  let suppressTraffic = 0;
   let satisfied = false;
+  let lastAbortAt = Number.NEGATIVE_INFINITY;
   let offline = typeof navigator !== "undefined" && navigator.onLine === false;
   let connection: { saveData?: boolean; effectiveType?: string; addEventListener?: Function; removeEventListener?: Function } | undefined;
   try { connection = (navigator as Navigator & { connection?: typeof connection }).connection; } catch { }
@@ -56,17 +62,30 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { qui
     connection?.saveData === true || /(^|-)2g$/.test(connection?.effectiveType ?? "");
 
   const isHidden = (): boolean => doc?.hidden === true;
+  // No measured RTT (null/undefined/<=0) does not block by itself: only a real measurement above the cap does.
+  const highRtt = (): boolean => {
+    const rtt = deps.getMeasuredRttMs();
+    return typeof rtt === "number" && Number.isFinite(rtt) && rtt > AUTO_MAX_RTT_MS;
+  };
+  const blocked = (): boolean =>
+    stopped || offline || isHidden() || constrainedNetwork() || deps.isManualRunning() || highRtt();
+  const cooldownRemaining = (): number =>
+    Math.max(0, lastAbortAt + postAbortQuietMs - Date.now());
 
-  function schedule(delay = quietMs): void {
-    if (stopped || offline || isHidden() || constrainedNetwork() || deps.isManualRunning()) return;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(() => { timer = undefined; void runBatch(); }, delay);
+  function clearTimer(): void {
+    if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
   }
 
-  async function loadMissing(): Promise<CatalogItem[]> {
+  function schedule(delay = quietMs): void {
+    clearTimer();
+    if (blocked()) return;
+    timer = setTimeout(() => { timer = undefined; void runBatch(); }, Math.max(delay, cooldownRemaining()));
+  }
+
+  async function loadMissing(signal: AbortSignal): Promise<CatalogItem[]> {
     const catalogs = await Promise.all([
-      deps.loadCatalog(undefined, "classic"),
-      deps.loadCatalog(undefined, "stream")
+      deps.loadCatalog(signal, "classic"),
+      deps.loadCatalog(signal, "stream")
     ]);
     const seen = new Set<string>();
     const missing: CatalogItem[] = [];
@@ -81,13 +100,13 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { qui
   }
 
   async function runBatch(): Promise<void> {
-    if (stopped || running || offline || isHidden() || constrainedNetwork() || deps.isManualRunning()) return;
+    if (running || blocked()) return;
+    if (cooldownRemaining() > 0) { schedule(quietMs); return; }
     running = true;
-    suppressTraffic++;
     const controller = new AbortController();
     batchAbort = controller;
     try {
-      const missing = await loadMissing();
+      const missing = await loadMissing(controller.signal);
       if (stopped || controller.signal.aborted) return;
       const batch = pickAutoBatch(missing);
       if (batch.length === 0) { satisfied = true; return; }
@@ -98,28 +117,35 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { qui
       await deps.precache({ scope, items: batch, totalBytes: batch.reduce((sum, i) => sum + i.bytes, 0) },
         controller.signal, () => { }, { pin: false });
     } catch {
-      // Aborts (hidden tab, offline, manual predownload) or transient network errors simply retry on a later quiet window.
+      // Aborts (realtime traffic, hidden tab, offline, manual predownload) or transient errors retry after quiet.
     } finally {
       if (batchAbort === controller) batchAbort = undefined;
       running = false;
-      if (postBatchTimer !== undefined) clearTimeout(postBatchTimer);
-      postBatchTimer = setTimeout(() => {
-        postBatchTimer = undefined;
-        suppressTraffic = Math.max(0, suppressTraffic - 1);
-        if (!stopped && !satisfied) schedule();
-      }, AUTO_POST_BATCH_SETTLE_MS);
+      if (!stopped && !satisfied) schedule(quietMs);
     }
   }
 
+  const onRealtimeActivity = () => {
+    if (stopped) return;
+    if (running) {
+      lastAbortAt = Date.now();
+      batchAbort?.abort();
+      schedule(postAbortQuietMs);
+      return;
+    }
+    if (satisfied) return;
+    schedule(quietMs);
+  };
+
   const onOffline = () => {
     offline = true;
-    if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+    clearTimer();
     batchAbort?.abort();
   };
   const onOnline = () => { offline = false; schedule(quietMs / 2); };
   const onVisibility = () => {
     if (doc.hidden) {
-      if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+      clearTimer();
       batchAbort?.abort();
     } else {
       satisfied = false;
@@ -127,7 +153,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { qui
     }
   };
   const onConnectionChange = () => {
-    if (constrainedNetwork()) batchAbort?.abort();
+    if (constrainedNetwork()) { clearTimer(); batchAbort?.abort(); }
     else schedule(quietMs / 2);
   };
   let persistedRequested = false;
@@ -143,18 +169,15 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & { qui
   win.addEventListener("pointerdown", onUserGesture, { once: true, passive: true, capture: true });
   win.addEventListener("keydown", onUserGesture, { once: true, passive: true, capture: true });
   connection?.addEventListener?.("change", onConnectionChange);
-  const stopWatch = watch(() => [traffic.http, traffic.received, traffic.sent], () => {
-    if (suppressTraffic === 0) schedule();
-  });
+  const unsubscribeActivity = deps.subscribeActivity(onRealtimeActivity);
   whenAssetVersion(() => { satisfied = false; schedule(quietMs); });
   schedule();
 
   return () => {
     stopped = true;
-    if (timer !== undefined) clearTimeout(timer);
-    if (postBatchTimer !== undefined) clearTimeout(postBatchTimer);
+    clearTimer();
     batchAbort?.abort();
-    stopWatch();
+    unsubscribeActivity();
     win.removeEventListener("offline", onOffline);
     win.removeEventListener("online", onOnline);
     doc.removeEventListener("visibilitychange", onVisibility);

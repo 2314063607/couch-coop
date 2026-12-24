@@ -1,3 +1,6 @@
+using System.Text.Json;
+using CouchCoop.Mod.Protocol;
+
 namespace CouchCoop.Mod.Server;
 
 // A parent → ordered-children / roots index, the C# mirror of the client renderer's rebuildStructure output
@@ -25,8 +28,9 @@ public sealed record SceneOrderPatch(IReadOnlyList<string>? Roots, IReadOnlyList
 // reconstructs the exact new order before emitting it.
 internal static class SceneOrderDiff
 {
-    // Full-array fallback thresholds (a big structural churn isn't worth patching — send the array).
-    private const int MaxDirtyParents = 64;
+    // CPU guard only: beyond this many dirty parents, skip building/applying/measuring a patch. Within the guard,
+    // the choice between patch and full array is made by replay self-check + actual JSON byte size, not dirty ratio.
+    private const int MaxDirtyParentsForPatch = 512;
 
     private static bool SameList(IReadOnlyList<string> a, IReadOnlyList<string> b)
     {
@@ -52,29 +56,42 @@ internal static class SceneOrderDiff
     }
 
     // Try to build an order PATCH that transforms `oldIndex` into `newIndex` (whose flattened order is `newOrder`).
-    // Returns null when a full-array send is warranted: too many dirty parents (>64), >25% of parents dirty, or the
-    // self-check fails (the patch didn't reconstruct newOrder — never emit an unverified patch).
+    // Returns null when the full array is warranted: dirty parents exceed the 512 CPU guard, the replay self-check
+    // fails (never emit an unverified patch), or the serialized patch is not strictly smaller than the full array.
     public static SceneOrderPatch? TryComputePatch(
         SceneStructureIndex oldIndex,
         SceneStructureIndex newIndex,
         IReadOnlyList<string> newOrder)
     {
         var (patch, dirtyCount) = BuildPatch(oldIndex, newIndex);
-
-        var totalParents = newIndex.ChildIdsByParent.Count;
-        if (dirtyCount > MaxDirtyParents || (totalParents > 0 && dirtyCount * 4 > totalParents))
+        if (dirtyCount > MaxDirtyParentsForPatch)
         {
             return null;
         }
 
         // Self-check: apply the patch to the OLD structure and flatten — it MUST equal the new order, or we never
         // emit it (fall back to the full array). Guards the client against any diff bug in production.
-        return SameList(ApplyAndFlatten(oldIndex, patch), newOrder) ? patch : null;
+        if (!SameList(ApplyAndFlatten(oldIndex, patch), newOrder))
+        {
+            return null;
+        }
+
+        // Size comparison uses the real wire DTO (WireOrderPatch → roots/parents and WireOrderParent → p/c, camelCase,
+        // null roots omitted) serialized with BrowserJson.Options (Web camelCase + WhenWritingNull), matching
+        // BrowserSceneDeltaMessage / SceneDeltaJsonContext. Both values sit behind equal-length wrapper keys
+        // ("orderPatch" and "orderedIds" are both 10 chars), so comparing their JSON values compares wire cost.
+        var wirePatch = new WireOrderPatch(
+            patch.Roots,
+            patch.Parents.Select(p => new WireOrderParent(p.ParentId, p.ChildIds)).ToArray());
+        var options = BrowserJson.Options;
+        var patchBytes = JsonSerializer.SerializeToUtf8Bytes(wirePatch, options).Length;
+        var fullBytes = JsonSerializer.SerializeToUtf8Bytes(newOrder, options).Length;
+        return patchBytes < fullBytes ? patch : null;
     }
 
     // Pure diff → patch (no size fallback, no self-check): the parents whose child lists changed (including a parent
-    // that gained its first / lost its last child) plus the roots when they changed. `dirtyCount` feeds the
-    // fallback thresholds. Exposed for testing the diff independent of the heuristics.
+    // that gained its first / lost its last child) plus the roots when they changed. `dirtyCount` feeds only the
+    // CPU work guard. Exposed for testing the diff independent of the size heuristic.
     internal static (SceneOrderPatch Patch, int DirtyCount) BuildPatch(SceneStructureIndex oldIndex, SceneStructureIndex newIndex)
     {
         var dirtyParents = new List<string>();

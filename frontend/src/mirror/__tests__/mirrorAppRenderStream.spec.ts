@@ -73,6 +73,10 @@ import { WAKE_PING_TIMEOUT_MS } from "@/mirror/mirrorClient";
 import { createMirrorSettings, DEFAULT_REFRESH_RATE, MIRROR_SETTINGS_STORAGE_KEY, mirrorSettings } from "@/mirror/mirrorSettings";
 import { RECONNECT_BASE_DELAY_MS } from "@/mirror/reconnectPolicy";
 import {
+  isTransientRenderStreamFailure,
+  RENDER_STREAM_AUTO_RETRY_DELAYS_MS
+} from "@/mirror/mirrorApp/useMirrorRenderer";
+import {
   RENDER_STREAM_STAGE_LOAD_TIMEOUT_MS,
   renderStreamAvailability,
   renderStreamContext,
@@ -3827,5 +3831,265 @@ describe("MirrorApp — stream audio toggle", () => {
     mirrorSettings.audio = true;
     await settle();
     expect(audio.engines.at(-1)?.kind).toBe("legacy");
+  });
+});
+
+describe("MirrorApp — weak-network render-stream auto recovery", () => {
+  const descriptor = { url: "ws://127.0.0.1:13366/render-stream", resourceBase: "http://127.0.0.1:13366",
+    token: "b".repeat(64), protocol: 24, presentation: [1920, 1080] };
+  const transientConnect = { kind: "failed", reason: "live-connect-failed", detail: "no open connection (close code 1006, never opened)" } as const;
+  const transientResource = { kind: "failed", reason: "resource-unavailable", detail: "GET /tex answered HTTP 503" } as const;
+  const armedState = { state: "armed", presentationEpoch: 1, presentationReady: true,
+    presentationWidth: 1920, presentationHeight: 1080, restoreComplete: true };
+
+  async function joinWeakSeat(): Promise<MockWebSocket> {
+    Object.assign(renderStreamContext, { coreProblem: null, webgl2: true, pageLoopback: true, stopped: null,
+      coreLoadFailed: false, firstFrame: false });
+    Object.assign(mirrorSettings, { renderer: "stream", renderStreamUrl: null });
+    const seat = await joinSeat({
+      renderStream: descriptor,
+      rendererState: armedState
+    });
+    expect(mirrorSettings.runtimeRenderer).toBe("stream");
+    expect(fake.clients).toHaveLength(1);
+    return seat;
+  }
+
+  it("classifies only network/server transient reasons for auto retry", () => {
+    const included = [
+      "live-connect-failed", "live-connect-failed: no open connection (close code 1006, never opened)",
+      "stream session refresh timed out", "core-load-failed: timeout after 90000 ms in wasm fetch",
+      "core-load-failed: GET /glue.js answered HTTP 502", "stage-load-failed: chunk unavailable",
+      "descriptor gone", "ended", "resource-unavailable: GET /res answered HTTP 502",
+      "resource-unavailable: GET /res answered HTTP 503", "resource-unavailable: GET /res answered HTTP 504"
+    ];
+    const excluded = [
+      "live-connect-failed: unauthorized", "no-capture", "arm-refused: busy", "attach-refused: policy",
+      "host-error: close code 1002 protocol", "host-error: close code 1008 policy", "host-error: close code 1009 size",
+      "presentation-unavailable: not ready", "no-webgl2", "host-unavailable: no-capture",
+      "core-load-failed: stale core: built from tree abc, client expects def",
+      "resource-unavailable: GET /res answered HTTP 404", "resource-unavailable: GET /res answered HTTP 410",
+      "resource-unavailable: request stalled", "receiver-error: decoder failed"
+    ];
+    for (const reason of included) expect(isTransientRenderStreamFailure(reason), reason).toBe(true);
+    for (const reason of excluded) expect(isTransientRenderStreamFailure(reason), reason).toBe(false);
+    expect(RENDER_STREAM_AUTO_RETRY_DELAYS_MS).toEqual([3000, 10000, 20000]);
+  });
+
+  it("auto-recovers a non-timeout core-load-failed by clearing coreLoadFailed on retry", async () => {
+    await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const retryBefore = renderStreamContext.retryRequest;
+      fail({ kind: "failed", reason: "core-load-failed", detail: "GET glue answered HTTP 502" });
+      expect(renderStreamContext.stopped).toBe("core-load-failed: GET glue answered HTTP 502");
+      expect(renderStreamContext.coreLoadFailed).toBe(true);
+      expect(mirrorSettings.runtimeRenderer).toBe("mirror");
+
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(renderStreamContext.coreLoadFailed).toBe(true);
+      expect(renderStreamContext.retryRequest).toBe(retryBefore);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.stopped).toBeNull();
+      expect(renderStreamContext.coreLoadFailed).toBe(false);
+      expect(renderStreamContext.retryRequest).toBe(retryBefore + 1);
+      await settle();
+      expect(mirrorSettings.runtimeRenderer).toBe("stream");
+      expect(fake.clients.length).toBeGreaterThan(1);
+      const history = window.__couchCoopRenderStreamHistory?.();
+      expect(history?.events.some((event) => event.kind === "auto-retry")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-retries a live-connect-failed after its authoritative session refresh stays unchanged", async () => {
+    const seat = await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fail(transientConnect);
+      await nextTick();
+      const refresh = seat.ofType("session-refresh");
+      expect(refresh).toHaveLength(1);
+      expect(renderStreamContext.stopped).toBeNull();
+
+      seat.emit(sessionMessage({
+        session: { joined: true, name: "Alice", status: "assigned", playerId: "p:1003", connectionCount: 1 },
+        ...HEADLESS_FREEZES, requestId: refresh[0].requestId, renderStream: descriptor,
+        rendererState: armedState
+      }));
+      await settle();
+      expect(renderStreamContext.stopped).not.toBeNull();
+      const retryBefore = renderStreamContext.retryRequest;
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(renderStreamContext.retryRequest).toBe(retryBefore);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.stopped).toBeNull();
+      expect(renderStreamContext.retryRequest).toBe(retryBefore + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the 3s/10s/20s ladder, stops after 3 retries, and resets budget on manual retry", async () => {
+    await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const delay of RENDER_STREAM_AUTO_RETRY_DELAYS_MS) {
+        const retryBefore = renderStreamContext.retryRequest;
+        const clientsBefore = fake.clients.length;
+        fail(transientResource);
+        expect(renderStreamContext.stopped).not.toBeNull();
+        expect(mirrorSettings.runtimeRenderer).toBe("mirror");
+        expect(renderStreamContext.retryRequest).toBe(retryBefore);
+
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(renderStreamContext.retryRequest).toBe(retryBefore);
+        expect(renderStreamContext.stopped).not.toBeNull();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(renderStreamContext.retryRequest).toBe(retryBefore + 1);
+        expect(renderStreamContext.stopped).toBeNull();
+        await settle();
+        expect(fake.clients.length).toBeGreaterThan(clientsBefore);
+      }
+
+      const exhaustedRetry = renderStreamContext.retryRequest;
+      fail(transientResource);
+      const exhaustedReason = renderStreamContext.stopped;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renderStreamContext.retryRequest).toBe(exhaustedRetry);
+      expect(renderStreamContext.stopped).toBe(exhaustedReason);
+      expect(window.__couchCoopRenderStreamHistory?.()?.events.some((event) => event.kind === "auto-retry-exhausted")).toBe(true);
+
+      // Manual Try again starts a fresh budget at the first (3 s) rung.
+      retryRenderStream();
+      const afterManual = renderStreamContext.retryRequest;
+      await settle();
+      expect(fake.clients.length).toBeGreaterThan(0);
+      fail(transientResource);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(renderStreamContext.retryRequest).toBe(afterManual);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.retryRequest).toBe(afterManual + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets the retry budget only after a drawn first frame", async () => {
+    await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fail(transientResource);
+      await vi.advanceTimersByTimeAsync(3000);
+      const afterFirstRetry = renderStreamContext.retryRequest;
+      await settle();
+
+      fail({ kind: "streaming", firstFrame: true });
+      await nextTick();
+      expect(renderStreamContext.firstFrame).toBe(true);
+
+      fail(transientResource);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(renderStreamContext.retryRequest).toBe(afterFirstRetry);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.retryRequest).toBe(afterFirstRetry + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["manual-retry", "renderer-mirror", "unmount"] as const)(
+    "cancels a pending auto retry on %s", async (how) => {
+      await joinWeakSeat();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fail(transientResource);
+        const retryBefore = renderStreamContext.retryRequest;
+        if (how === "manual-retry") retryRenderStream();
+        else if (how === "renderer-mirror") mirrorSettings.renderer = "mirror";
+        else { app!.unmount(); app = null; }
+        const expectedRetry = renderStreamContext.retryRequest;
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(renderStreamContext.retryRequest).toBe(expectedRetry);
+        if (how === "renderer-mirror") expect(mirrorSettings.renderer).toBe("mirror");
+        expect(retryBefore).toBe(expectedRetry - (how === "manual-retry" ? 1 : 0));
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it("does not auto-retry stale core or unauthorized after the stage's own refresh failed", async () => {
+    await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const retryBefore = renderStreamContext.retryRequest;
+      fail({ kind: "failed", reason: "core-load-failed", detail: "stale core: built from tree aaa" });
+      expect(renderStreamContext.coreLoadFailed).toBe(true);
+      expect(renderStreamContext.stopped).toBe("core-load-failed: stale core: built from tree aaa");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(renderStreamContext.retryRequest).toBe(retryBefore);
+      expect(renderStreamContext.stopped).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("enters the bounded retry ladder when a stream ends while the control socket is not connected", async () => {
+    const seat = await joinWeakSeat();
+    const activeClient = (app!.vm as unknown as { activeClient: { status: string } }).activeClient;
+    expect(activeClient).toBeDefined();
+    activeClient.status = "disconnected";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const retryBefore = renderStreamContext.retryRequest;
+      const refreshBefore = seat.ofType("session-refresh").length;
+      fail({ kind: "ended" });
+      expect(renderStreamContext.stopped).toBe("ended");
+      expect(renderStreamContext.retryRequest).toBe(retryBefore);
+      expect(seat.ofType("session-refresh")).toHaveLength(refreshBefore);
+
+      activeClient.status = "connected";
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(renderStreamContext.stopped).toBe("ended");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(renderStreamContext.stopped).toBeNull();
+      expect(renderStreamContext.retryRequest).toBe(retryBefore + 1);
+    } finally {
+      activeClient.status = "connected";
+      vi.useRealTimers();
+    }
+  });
+
+  it("manual checkbox off/on after a non-timeout core failure clears coreLoadFailed and cancels the timer", async () => {
+    await joinWeakSeat();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fail({ kind: "failed", reason: "core-load-failed", detail: "GET glue answered HTTP 503" });
+      expect(renderStreamContext.coreLoadFailed).toBe(true);
+      const retryAfterFailure = renderStreamContext.retryRequest;
+      mirrorSettings.panelOpen = true;
+      await nextTick();
+
+      await app!.get<HTMLInputElement>('[data-testid="mirror-renderer"]').setValue(false);
+      await nextTick();
+      expect(renderStreamContext.coreLoadFailed).toBe(false);
+      await app!.get<HTMLInputElement>('[data-testid="mirror-renderer"]').setValue(true);
+      await nextTick();
+      expect(mirrorSettings.renderer).toBe("stream");
+      expect(renderStreamContext.coreLoadFailed).toBe(false);
+      expect(renderStreamContext.stopped).toBeNull();
+
+      const retryAfterCheckbox = renderStreamContext.retryRequest;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(renderStreamContext.retryRequest).toBe(retryAfterCheckbox);
+      expect(retryAfterCheckbox).toBeGreaterThanOrEqual(retryAfterFailure);
+    } finally {
+      mirrorSettings.panelOpen = false;
+      vi.useRealTimers();
+    }
   });
 });

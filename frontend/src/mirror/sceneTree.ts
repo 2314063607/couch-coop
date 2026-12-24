@@ -865,12 +865,19 @@ export function applySceneDelta(state: MirrorState, delta: MirrorDelta): void {
 
   // Did this delta INTRODUCE a node id the map had never held? See the late-node guard below.
   let introducedNode = false;
+  // Track parent changes only so we can detect orphan-hold transitions after the final map is known. A plain
+  // non-orphan reparent rides wire orderedIds/orderPatch; slicing order for it forces structural walks on active
+  // card-flight VFX whose pose pins rely on update walks.
+  let movedParents: Array<{ node: MirrorNode; prevParentId: string | null }> | null = null;
   for (const upsert of delta.upserts) {
     const existing = state.nodes.get(upsert.id);
     if (!existing) {
       introducedNode = true;
     }
     const merged = existing ? mergeNode(existing, upsert) : upsert;
+    if (existing && (existing.parentId ?? null) !== (merged.parentId ?? null)) {
+      (movedParents ??= []).push({ node: merged, prevParentId: existing.parentId ?? null });
+    }
     if (!sceneRootScanDirty && sceneRootScanChanged(existing, merged)) {
       sceneRootScanDirty = true;
     }
@@ -885,7 +892,10 @@ export function applySceneDelta(state: MirrorState, delta: MirrorDelta): void {
     state.orderedIds = delta.orderedIds;
   } else if (delta.orderPatch) {
     state.orderedIds = applyOrderPatch(state, delta.orderPatch);
-  } else if (introducedNode && state.orderedIds.length > 0) {
+  } else if ((introducedNode || (movedParents !== null && movedParents.some(({ node, prevParentId }) =>
+    (prevParentId !== null && !state.nodes.has(prevParentId)) !==
+      (node.parentId != null && !state.nodes.has(node.parentId))
+  ))) && state.orderedIds.length > 0) {
     // The renderer selects a
     // STRUCTURAL walk purely on `state.orderedIds !== lastOrderedIds`; an "update" walk never runs
     // rebuildStructure, so a node the map did not previously hold is merged and then never placed in the tree —

@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Recording, RenderStreamClient, RenderStreamClientOptions } from "@scenewire/render-stream-client";
@@ -9,7 +9,7 @@ const MiB = 1024 * 1024;
 const pageUrl = window.location.href;
 let wrapper: VueWrapper | undefined;
 
-function mountStage(search: string) {
+async function mountStage(search: string) {
   window.history.replaceState(null, "", search || window.location.pathname);
   pinMainThreadReceiver();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -33,6 +33,7 @@ function mountStage(search: string) {
     core: { glueUrl: "/core.js", wasmUrl: "/core.wasm", expectedTree: "test" },
     createClient
   } });
+  await flushPromises();
   return { options: createClient.mock.calls[0][0], recording };
 }
 
@@ -45,8 +46,8 @@ afterEach(() => {
 
 describe("render stream recording", () => {
   it.each(["", "?rsRecord=0&rsRecordMiB=2", "?debug=rsRecord=1"])(
-    "leaves the recorder and hooks absent with query %j", (query) => {
-      const { options } = mountStage(query);
+    "leaves the recorder and hooks absent with query %j", async (query) => {
+      const { options } = await mountStage(query);
       expect(options).not.toHaveProperty("recorder");
       expect(window.__couchRsRecording).toBeUndefined();
       expect(window.__couchRsRecordingBase64).toBeUndefined();
@@ -59,13 +60,13 @@ describe("render stream recording", () => {
     ["?rsRecord=1&rsRecordMiB=0", 64],
     ["?rsRecord=1&rsRecordMiB=NaN", 64],
     ["?rsRecord=1&rsRecordMiB=9007199254740991", 64]
-  ])("caps messages and resources with query %j", (query, cap) => {
-    const { options } = mountStage(query);
+  ])("caps messages and resources with query %j", async (query, cap) => {
+    const { options } = await mountStage(query);
     expect(options.recorder).toEqual({ maxBytes: cap * MiB, maxResourceBytes: cap * MiB });
   });
 
-  it("exports the current recording on demand and removes the hooks on unmount", () => {
-    const { recording } = mountStage("?rsRecord=1");
+  it("exports the current recording on demand and removes the hooks on unmount", async () => {
+    const { recording } = await mountStage("?rsRecord=1");
     expect(recording).not.toHaveBeenCalled();
     expect(window.__couchRsRecording?.()).toBeNull();
     const capture: Recording = { bytes: null, records: 0, fullSeq: 0, overflow: false, resources: new Map() };

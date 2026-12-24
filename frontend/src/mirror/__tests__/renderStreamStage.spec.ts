@@ -17,6 +17,7 @@ import type {
 } from "@scenewire/render-stream-client";
 import * as scenewire from "@scenewire/render-stream-client";
 import * as workerReceiver from "@scenewire/render-stream-client/worker";
+import * as transportModule from "../../../../../godot-scenewire/packages/render-stream-client/src/transport";
 
 import RenderStreamStage from "@/mirror/RenderStreamStage.vue";
 import { RECEIVER_SETTINGS_ID, type ReceiverInit } from "@/stream-ext/receiverSetup";
@@ -26,6 +27,7 @@ import type { MirrorClient, MirrorInputMessage } from "@/mirror/mirrorClient";
 import { createClientCardsAck, type ClientCardsAck } from "@/mirror/clientCardsAck";
 import { createLatProbe } from "@/mirror/latProbe";
 import { createMirrorSettings, mirrorSettings } from "@/mirror/mirrorSettings";
+import { stopRenderStream, __resetRenderStreamDiagnosticsForTest } from "@/mirror/renderStreamAvailability";
 import { __resetHandRaiseUiForTest, handRaiseUi } from "@/mirror/handRaiseUi";
 import { __resetStageFitForTest, activateDisplayLayout, setLayoutScale } from "@/mirror/stageFit";
 import { clearStoredMirrorSettings } from "@/mirror/mirrorSettings";
@@ -36,6 +38,10 @@ import { RS_GROUP_CARD_REWARD_CARD, RS_GROUP_HAND_ROOT, RS_GROUP_HAND_CONTAINER,
 import { pinMainThreadReceiver } from "@/test-utils/streamReceiver";
 
 const probes = vi.hoisted((): { cards?: ClientCardsAck; latency?: ReturnType<typeof createLatProbe> } => ({}));
+const glueCache = vi.hoisted(() => ({
+  resolve: vi.fn<(url: string) => Promise<string>>()
+}));
+vi.mock("@/custom/coreGlueCache", () => ({ resolveCoreGlueBlobUrl: glueCache.resolve }));
 vi.mock("@/mirror/clientCardsAck", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/mirror/clientCardsAck")>(),
   get clientCardsAck() { return probes.cards; }
@@ -157,6 +163,8 @@ beforeEach(() => {
   mirrorSettings.uiScaling = false;
   mirrorSettings.raiseHeldCard = false;
   mirrorSettings.confirmTap = false;
+  glueCache.resolve.mockReset().mockImplementation(async (url) => url);
+  __resetRenderStreamDiagnosticsForTest();
 });
 
 afterEach(() => {
@@ -170,8 +178,9 @@ afterEach(() => {
 
 const mountStage = (props: Record<string, unknown> = {}) =>
   (wrapper = mount(RenderStreamStage, { props: { endpoint, core, createClient, ...props } }));
-function mountDrawnStage(props: Record<string, unknown>) {
+async function mountDrawnStage(props: Record<string, unknown>) {
   mountStage(props);
+  await flushPromises();
   clients.at(-1)!.emit({ kind: "streaming", firstFrame: true });
 }
 const status = () => wrapper!.find('[data-testid="render-stream-status"]');
@@ -196,6 +205,7 @@ describe("RenderStreamStage", () => {
     it("fetches once after the first drawn frame, across reconnects and remounts", async () => {
       mountStage({ sendInput: vi.fn(), inputEnabled: false });
       await flushPromises();
+      await flushPromises();
       expect(fetchScene).not.toHaveBeenCalled();
       expect(confirmButtonReady()).toBe(false);
       clients[0].emit({ kind: "streaming", firstFrame: false });
@@ -218,6 +228,7 @@ describe("RenderStreamStage", () => {
       clients[1].emit({ kind: "streaming", firstFrame: true });
       wrapper!.unmount();
       mountStage({ sendInput: vi.fn() });
+      await flushPromises();
       clients[2].emit({ kind: "streaming", firstFrame: true });
       await flushPromises();
       expect(fetchScene).toHaveBeenCalledTimes(1);
@@ -225,6 +236,7 @@ describe("RenderStreamStage", () => {
 
     it("does not prime art for a view-only stage", async () => {
       mountStage();
+      await flushPromises();
       clients[0].emit({ kind: "streaming", firstFrame: true });
       await flushPromises();
       expect(fetchScene).not.toHaveBeenCalled();
@@ -235,6 +247,7 @@ describe("RenderStreamStage", () => {
     it("creates with balanced and changes pacing without replacing the client", async () => {
       mirrorSettings.streamPacing = "balanced";
       mountStage();
+      await flushPromises();
       const client = clients[0];
       expect(client.options.pacing).toBe("balanced");
       expect(client.options.creditWindow).toBeUndefined();
@@ -248,6 +261,7 @@ describe("RenderStreamStage", () => {
 
     it("accepts a client double without setPacing", async () => {
       mountStage();
+      await flushPromises();
       delete clients[0].setPacing;
       mirrorSettings.streamPacing = "balanced";
       await nextTick();
@@ -258,6 +272,7 @@ describe("RenderStreamStage", () => {
     it("clears fallback when a pacing change updates stats without a status", async () => {
       mirrorSettings.streamPacing = "balanced";
       mountStage();
+      await flushPromises();
       const client = clients[0];
       const frame = () => wrapper!.get('[data-testid="render-stream-stage"]');
       client.pacingFallback = true;
@@ -284,6 +299,7 @@ describe("RenderStreamStage", () => {
     it("keeps fallback while a connection retries with sticky pacing stats", async () => {
       mirrorSettings.streamPacing = "balanced";
       mountStage();
+      await flushPromises();
       const client = clients[0];
       const frame = () => wrapper!.get('[data-testid="render-stream-stage"]');
       client.carrier = "websocket";
@@ -305,6 +321,7 @@ describe("RenderStreamStage", () => {
       vi.useFakeTimers();
       mirrorSettings.streamPacing = "balanced";
       mountStage({ hiddenDisposeMs: 100 });
+      await flushPromises();
       const frame = () => wrapper!.get('[data-testid="render-stream-stage"]');
       const client = clients[0];
       client.emit({ kind: "streaming", firstFrame: true });
@@ -333,9 +350,10 @@ describe("RenderStreamStage", () => {
   });
 
   describe("client tweens", () => {
-    it.each([false, true])("uses /24 and fidelity pacing (client tweens %s)", (tweens) => {
+    it.each([false, true])("uses /24 and fidelity pacing (client tweens %s)", async (tweens) => {
       mirrorSettings.streamClientTweens = tweens;
       mountStage();
+      await flushPromises();
       expect(clients[0].options).toMatchObject({ endpoint: receiverEndpoint, pacing: "fidelity", clientFlipbooks: true });
       expect(clients[0].options.creditWindow).toBeUndefined();
       expect(clients[0].options.creditStage).toBeUndefined();
@@ -346,6 +364,7 @@ describe("RenderStreamStage", () => {
     it("remounts once per toggle with a fresh canvas and hello options", async () => {
       mirrorSettings.streamClientTweens = true;
       mountStage();
+      await flushPromises();
       for (const enabled of [false, true]) {
         const previous = clients.at(-1)!;
         const count = clients.length;
@@ -365,6 +384,7 @@ describe("RenderStreamStage", () => {
     it("keeps the tween client mounted when an unrelated setting changes", async () => {
       mirrorSettings.streamClientTweens = true;
       mountStage();
+      await flushPromises();
       mirrorSettings.streamClientDecor = !mirrorSettings.streamClientDecor;
       await flushPromises();
       mirrorSettings.streamClientDecor = !mirrorSettings.streamClientDecor;
@@ -377,6 +397,7 @@ describe("RenderStreamStage", () => {
   describe("static stream visuals", () => {
     it("keeps one opaque client when static background is toggled", async () => {
       mountStage();
+      await flushPromises();
       const client = clients[0];
       mirrorSettings.streamStaticBg = true;
       await nextTick();
@@ -390,9 +411,10 @@ describe("RenderStreamStage", () => {
       expect(client.disposed).toBe(false);
     });
 
-    it.each([false, true])("requests /24 loading previews (client tweens %s)", (tweens) => {
+    it.each([false, true])("requests /24 loading previews (client tweens %s)", async (tweens) => {
       mirrorSettings.streamClientTweens = tweens;
       mountStage();
+      await flushPromises();
       expect(clients[0].options).toMatchObject({
         endpoint: { protocol: 24 }, loadingPlaceholder: "preview", loadingPreview: { page: 64, region: 32 }
       });
@@ -401,6 +423,7 @@ describe("RenderStreamStage", () => {
     it("creates with static shaders and toggles the live client without recreating it", async () => {
       mirrorSettings.streamShaderMode = "static";
       mountStage();
+      await flushPromises();
       const client = clients[0];
       expect(client.options.staticShaders).toBe(true);
       expect(client.options.damageRedraw).toBe(true);
@@ -422,6 +445,7 @@ describe("RenderStreamStage", () => {
     it("creates with static particles and updates the live client without recreating it", async () => {
       mirrorSettings.streamParticleMode = "static";
       mountStage();
+      await flushPromises();
       expect(clients[0].options.staticParticles).toBe(true);
       mirrorSettings.streamParticleMode = "dynamic";
       await nextTick();
@@ -462,6 +486,7 @@ describe("RenderStreamStage", () => {
     it("reports chrome readiness once the canvas has measurable geometry, even before chrome is enabled", async () => {
       canvasRect = new DOMRect();
       mountStage();
+      await flushPromises();
       await nextTick();
       expect(wrapper!.emitted("chrome-ready")).toBeUndefined();
 
@@ -478,6 +503,7 @@ describe("RenderStreamStage", () => {
 
     it("uses the measured canvas for size/position and re-anchors an open panel on resize", async () => {
       mountStage({ endpoint: { ...endpoint, presentation: [2400, 1080] }, showChrome: true });
+      await flushPromises();
       await nextTick();
       const gear = () => wrapper!.get(".render-stream-gear").element as HTMLElement;
       const fullscreen = () => wrapper!.get(".render-stream-fullscreen").element as HTMLElement;
@@ -514,7 +540,7 @@ describe("RenderStreamStage", () => {
 
     it("blocks chrome presses from stream input while canvas presses still reach it", async () => {
       const sent: MirrorInputMessage[] = [];
-      mountDrawnStage({ showChrome: true, sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ showChrome: true, sendInput: (m: MirrorInputMessage) => sent.push(m) });
       clients[0].clientToGame = vi.fn((x: number, y: number) => ({ point: { x, y }, item: null, drawn: { x, y } }));
       const bubbled = vi.fn();
       const frame = wrapper!.get('[data-testid="render-stream-stage"]').element;
@@ -543,8 +569,9 @@ describe("RenderStreamStage", () => {
     });
   });
 
-  it("mounts one view-only client on its 1920x1080 canvas and connects it", () => {
+  it("mounts one view-only client on its 1920x1080 canvas and connects it", async () => {
     mountStage();
+    await flushPromises();
     expect(clients).toHaveLength(1);
     const { options } = clients[0];
     expect(options.canvas).toBe(wrapper!.get('[data-testid="render-stream-canvas"]').element);
@@ -566,7 +593,7 @@ describe("RenderStreamStage", () => {
     const sendInput = vi.fn(() => `input:${++request}`);
     const unsubscribe = vi.fn();
     const onInputResult = vi.fn<MirrorClient["onInputResult"]>(() => unsubscribe);
-    mountDrawnStage({ sendInput, onInputResult });
+    await mountDrawnStage({ sendInput, onInputResult });
     const stream = clients[0];
     const tx = { seq: 5, frame: 42, arrivalMs: 100 };
     stream.options.pacingObserver?.onTransaction?.(tx);
@@ -614,7 +641,7 @@ describe("RenderStreamStage", () => {
     const createCards = vi.spyOn(clientCardsModule, "createClientCardsExtension");
     const onInputResult = vi.fn<MirrorClient["onInputResult"]>(() => () => {});
     const sent: MirrorInputMessage[] = [];
-    mountDrawnStage({ sendInput: (message: MirrorInputMessage) => `input:${sent.push(message)}`, onInputResult });
+    await mountDrawnStage({ sendInput: (message: MirrorInputMessage) => `input:${sent.push(message)}`, onInputResult });
     expect(createCards).not.toHaveBeenCalled();
     expect(onInputResult).toHaveBeenCalledTimes(1);
     const stream = clients[0];
@@ -657,11 +684,68 @@ describe("RenderStreamStage", () => {
   it("installs window.__renderStreamStats while mounted and removes it on unmount", async () => {
     const seam = () => (window as unknown as { __renderStreamStats?: () => RenderStreamStats }).__renderStreamStats;
     mountStage();
+    await flushPromises();
     clients[0].carrier = "websocket";
     expect(seam()?.()).toMatchObject({ appliesPerSec: 0, carrier: "websocket", receiverThread: "main", fallbackReason: null });
     wrapper!.unmount();
     wrapper = null;
     expect(seam()).toBeUndefined();
+  });
+
+  it("uses cached blob glue and 90s core / 10s WebTransport-open timeouts", async () => {
+    const carrierSpy = vi.spyOn(transportModule, "carrierTransport");
+    const blobUrl = "blob:https://game.test/core-glue-1";
+    glueCache.resolve.mockResolvedValueOnce(blobUrl);
+    const assetCore = { ...core, glueUrl: "https://game.test/app/render-stream/rs_glue.js?build=abc123" };
+    mountStage({ core: assetCore });
+    await flushPromises();
+
+    expect(glueCache.resolve).toHaveBeenCalledWith(assetCore.glueUrl);
+    expect(clients).toHaveLength(1);
+    expect(clients[0].options.core).toEqual({ ...assetCore, glueUrl: blobUrl });
+    expect(clients[0].options.coreLoadTimeoutMs).toBe(90_000);
+    expect(carrierSpy).toHaveBeenCalledWith(mirrorSettings.renderStreamCarrier, {
+      fetchInWorker: false, openTimeoutMs: 10_000
+    });
+    expect(clients[0].connects).toBe(1);
+  });
+
+  it("falls back to props.core.glueUrl when glue cache resolution rejects", async () => {
+    glueCache.resolve.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    mountStage();
+    await flushPromises();
+
+    expect(clients).toHaveLength(1);
+    expect(clients[0].options.core).toEqual(core);
+    expect(clients[0].options.core.glueUrl).toBe(core.glueUrl);
+    expect(clients[0].connects).toBe(1);
+  });
+
+  it("keeps last stats and status events readable after stage stop and unmount", async () => {
+    mountStage();
+    await flushPromises();
+    clients[0].carrier = "websocket";
+    const baseStats = clients[0].stats();
+    clients[0].stats = () => ({
+      ...baseStats, creditRttMsP50: 42, getRetries: 7,
+      resources: { unavailable: 1, found: 2, missing: 0, temporary: 2, recent: [], ring: [{ hash: "abc" }] }
+    } as unknown as RenderStreamStats);
+    clients[0].emit({ kind: "reconnecting", attempt: 2, inMs: 1500 });
+    clients[0].emit({ kind: "failed", reason: "host-error", detail: "capture stopped" });
+    stopRenderStream("host-error: capture stopped");
+    wrapper!.unmount();
+    wrapper = null;
+
+    const history = window.__couchCoopRenderStreamHistory?.();
+    expect(history?.stopped).toBe("host-error: capture stopped");
+    expect(history?.lastStats).toMatchObject({
+      carrier: "websocket", creditRttMsP50: 42, getRetries: 7, resources: { ring: [{ hash: "abc" }] }
+    });
+    const kinds = history?.events.map((event) => event.kind);
+    expect(kinds).toContain("status:reconnecting");
+    expect(kinds).toContain("status:failed");
+    expect(kinds).toContain("stage-stop");
+    expect(history?.events.at(-1)).toMatchObject({ kind: "stopped", detail: "host-error: capture stopped" });
   });
 
   describe("receiver thread", () => {
@@ -678,6 +762,7 @@ describe("RenderStreamStage", () => {
       mirrorSettings.streamReceiverWorker = worker;
       const textureTranscoder = { wasmUrl: "https://game.test/app/render-stream/basis_transcoder.wasm" };
       mountStage({ textureTranscoder, createClient: worker ? createWorkerClient : createClient });
+      await flushPromises();
       await flushPromises();
       expect(clients[0].options).not.toHaveProperty("textureTranscoder");
 
@@ -699,6 +784,7 @@ describe("RenderStreamStage", () => {
       mirrorSettings.streamCompressedTextures = true;
       mountStage({ createClient: worker ? createWorkerClient : createClient });
       await flushPromises();
+      await flushPromises();
       expect(clients[0].options).not.toHaveProperty("textureTranscoder");
 
       mirrorSettings.streamCompressedTextures = false;
@@ -706,10 +792,11 @@ describe("RenderStreamStage", () => {
       expect(clients).toHaveLength(1);
     });
 
-    it.each([true, false])("uses the plain client and gates preload (negotiated=%s)", (negotiated) => {
+    it.each([true, false])("uses the plain client and gates preload (negotiated=%s)", async (negotiated) => {
       const plain = vi.spyOn(scenewire, "createRenderStreamClient").mockImplementation(createClient);
       const split = vi.spyOn(workerReceiver, "createRenderStreamWorkerClient");
       mountStage({ createClient: undefined, negotiated });
+      await flushPromises();
       expect(plain).toHaveBeenCalledOnce();
       const options = plain.mock.calls[0][0];
       expect(options).toMatchObject({ extensions: expect.any(Array) });
@@ -726,6 +813,7 @@ describe("RenderStreamStage", () => {
       mirrorSettings.streamLowLatencyCanvas = true;
       mountStage({ createClient: undefined });
       await flushPromises();
+      await flushPromises();
 
       expect(plain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ lowLatencyCanvas: true }));
       expect(split).not.toHaveBeenCalled();
@@ -740,6 +828,7 @@ describe("RenderStreamStage", () => {
       mirrorSettings.streamReceiverWorker = thread === "worker";
       mirrorSettings.streamCompressedTextures = true;
       mountStage({ createClient: undefined, textureTranscoder });
+      await flushPromises();
       await flushPromises();
 
       const factory = thread === "worker" ? split : plain;
@@ -798,6 +887,7 @@ describe("RenderStreamStage", () => {
       mirrorSettings.streamLowLatencyCanvas = lowLatency;
       mountStage({ createClient: undefined, sendInput: vi.fn() });
       await flushPromises();
+      await flushPromises();
 
       expect(plain).toHaveBeenCalledOnce();
       expect(split).not.toHaveBeenCalled();
@@ -818,6 +908,7 @@ describe("RenderStreamStage", () => {
       });
       mirrorSettings.streamReceiverWorker = true;
       mountStage({ createClient: undefined });
+      await flushPromises();
       await flushPromises();
       expect(split).toHaveBeenCalledOnce();
       const options = split.mock.calls[0][0];
@@ -857,6 +948,7 @@ describe("RenderStreamStage", () => {
           createClient: undefined, onInputResult,
           sendInput: (message: MirrorInputMessage) => `input:${sent.push(message)}`
         });
+        await flushPromises();
         await flushPromises();
         const [options] = split.mock.calls[0]!;
         expect(options.receiverThread).toBe("worker");
@@ -955,6 +1047,7 @@ describe("RenderStreamStage", () => {
         mirrorSettings.streamReceiverWorker = true;
         mountStage({ createClient: undefined, negotiated });
         await flushPromises();
+        await flushPromises();
         const init = postMessage.mock.calls[0]?.[0];
         expect(init).toMatchObject({ k: "init", options: expect.any(Object) });
         expectPreloadOptions(init.options, negotiated);
@@ -976,6 +1069,7 @@ describe("RenderStreamStage", () => {
         const create = vi.fn(createWorkerClient);
         mountStage({ createClient: create });
         await flushPromises();
+        await flushPromises();
         expect(create).toHaveBeenCalledOnce();
         const options = create.mock.calls[0][0];
         expect(options.receiverThread).toBe("main");
@@ -994,6 +1088,7 @@ describe("RenderStreamStage", () => {
       const create = vi.fn((options: RenderStreamClientOptions) => "setup" in options
         ? createWorkerClient(options as workerReceiver.RenderStreamWorkerClientOptions<unknown>) : createClient(options));
       mountStage({ createClient: create });
+      await flushPromises();
       const first = clients[0];
       mirrorSettings.streamReceiverWorker = true;
       await flushPromises();
@@ -1044,6 +1139,7 @@ describe("RenderStreamStage", () => {
       mountStage({ createClient: (options: RenderStreamClientOptions | workerReceiver.RenderStreamWorkerClientOptions<unknown>) =>
         "setup" in options ? createWorkerClient(options) : createClient(options) });
       await flushPromises();
+      await flushPromises();
       const options = clients[0].options as RenderStreamClientOptions | workerReceiver.RenderStreamWorkerClientOptions<ReceiverInit>;
       expect("setup" in options).toBe(thread === "worker");
       const extensions = "setup" in options
@@ -1081,9 +1177,13 @@ describe("RenderStreamStage", () => {
     it("retires a pending worker import when the stage unmounts", async () => {
       mirrorSettings.streamReceiverWorker = true;
       const create = vi.fn(createWorkerClient);
+      let releaseGlue!: (url: string) => void;
+      glueCache.resolve.mockImplementationOnce(() => new Promise<string>((resolve) => { releaseGlue = resolve; }));
       mountStage({ createClient: create });
+      await Promise.resolve();
       wrapper!.unmount();
       wrapper = null;
+      releaseGlue(core.glueUrl);
       await flushPromises();
       expect(create).not.toHaveBeenCalled();
     });
@@ -1096,6 +1196,7 @@ describe("RenderStreamStage", () => {
       const reset = vi.spyOn(probe, "reset");
       vi.spyOn(latency, "stream").mockReturnValue(probe);
       mountStage({ createClient: split ? createWorkerClient : createClient });
+      await flushPromises();
       await flushPromises();
       const current = clients[0];
       current.emit({ kind: "streaming", firstFrame: false });
@@ -1114,6 +1215,7 @@ describe("RenderStreamStage", () => {
       probes.latency = createLatProbe("?latProbe=1");
       const create = vi.fn(createWorkerClient);
       mountStage({ createClient: create, sendInput: vi.fn() });
+      await flushPromises();
       await flushPromises();
       expect(create.mock.calls[0][0]).toMatchObject({
         clientFlipbooks: true,
@@ -1156,28 +1258,31 @@ describe("RenderStreamStage", () => {
     });
   });
 
-  it("opens the carrier ?rsCarrier= forces for the session", () => {
+  it("opens the carrier ?rsCarrier= forces for the session", async () => {
     mirrorSettings.renderStreamCarrier = "websocket";
     try {
       mountStage();
+      await flushPromises();
       expect(clients[0].options.carrier).toBe("websocket");
     } finally {
       mirrorSettings.renderStreamCarrier = "auto";
     }
   });
 
-  it("attaches the raise-hand and readability modules on the viewer's saved choices", () => {
+  it("attaches the raise-hand and readability modules on the viewer's saved choices", async () => {
     mirrorSettings.raiseHandCards = true;
     mirrorSettings.uiScaling = true;
     mountStage();
+    await flushPromises();
     expect((clients[0].options.extensions ?? []).map((e) => e.id))
       .toEqual(["couchcoop.raisedHand", "couchcoop.viewScale", "couchcoop.clipAxis", "couchcoop.intentBob", "couchcoop.hoverTips", "couchcoop.textScale", "couchcoop.decor"]);
   });
 
-  it("attaches the held-card and confirm-tap modules on the viewer's saved choices", () => {
+  it("attaches the held-card and confirm-tap modules on the viewer's saved choices", async () => {
     mirrorSettings.raiseHeldCard = true;
     mirrorSettings.confirmTap = true;
     mountStage();
+    await flushPromises();
     expect((clients[0].options.extensions ?? []).map((e) => e.id))
       .toEqual(["couchcoop.heldCard", "couchcoop.intentBob", "couchcoop.decor", "couchcoop.confirmTap"]);
   });
@@ -1186,6 +1291,7 @@ describe("RenderStreamStage", () => {
     mirrorSettings.streamReceiverWorker = thread === "worker";
     const create = vi.fn(thread === "worker" ? createWorkerClient : createClient);
     mountStage({ negotiated: true, createClient: create, endpoint: { ...endpoint, presentation: [2340, 1080] } });
+    await flushPromises();
     await flushPromises();
     const client = clients[0];
     expect("setup" in client.options).toBe(thread === "worker");
@@ -1207,6 +1313,7 @@ describe("RenderStreamStage", () => {
 
   it("shows the loading line until the first drawn frame, and Reconnecting… while backing off", async () => {
     mountStage();
+    await flushPromises();
     expect(status().text()).toBe("Connecting…");
     clients[0].emit({ kind: "streaming", firstFrame: false });
     await nextTick();
@@ -1222,6 +1329,7 @@ describe("RenderStreamStage", () => {
   // The join's last step ("the browser displays the game") waits for this: once per mount, on the first drawn frame.
   it("emits first-frame once, on the first drawn frame only", async () => {
     mountStage();
+    await flushPromises();
     clients[0].emit({ kind: "streaming", firstFrame: false });
     await nextTick();
     expect(wrapper!.emitted("first-frame")).toBeUndefined();
@@ -1235,6 +1343,7 @@ describe("RenderStreamStage", () => {
   // The stage exposes the open carrier on its DOM while a session streams.
   it("names the open carrier in data-stream-carrier while streaming", async () => {
     mountStage();
+    await flushPromises();
     const frame = () => wrapper!.get('[data-testid="render-stream-stage"]').attributes("data-stream-carrier");
     expect(frame()).toBeUndefined();
     clients[0].carrier = "webtransport";
@@ -1257,6 +1366,7 @@ describe("RenderStreamStage", () => {
 
   it("emits failed once with the reason and disposes the client", async () => {
     mountStage();
+    await flushPromises();
     clients[0].emit({ kind: "failed", reason: "host-error", detail: "capture stopped" });
     clients[0].emit({ kind: "ended" });
     await nextTick();
@@ -1278,6 +1388,7 @@ describe("RenderStreamStage", () => {
         throw new Error("no renderer");
       }
     });
+    await flushPromises();
     expect(wrapper!.emitted("failed")).toEqual([["receiver-error: no renderer"]]);
     for (const dispose of disposers) expect(dispose).toHaveBeenCalledOnce();
     mirrorSettings.raiseHandCards = true;
@@ -1287,6 +1398,7 @@ describe("RenderStreamStage", () => {
 
   it("still falls back when the failed client's dispose throws", async () => {
     mountStage();
+    await flushPromises();
     clients[0].dispose = () => { throw new Error("null pointer passed to rust"); };
     expect(() => clients[0].emit({ kind: "failed", reason: "receiver-error", detail: "lost context" })).toThrow();
     await nextTick();
@@ -1296,6 +1408,7 @@ describe("RenderStreamStage", () => {
 
   it("treats an end record as a stop", async () => {
     mountStage();
+    await flushPromises();
     clients[0].emit({ kind: "ended" });
     await nextTick();
     expect(wrapper!.emitted("failed")).toEqual([["ended"]]);
@@ -1303,6 +1416,7 @@ describe("RenderStreamStage", () => {
 
   it("retires a negotiated end immediately and leaves its decision to the app", async () => {
     mountStage();
+    await flushPromises();
     await wrapper!.setProps({ negotiated: true });
     clients[0].emit({ kind: "ended" });
     expect(clients[0].disposed).toBe(true);
@@ -1316,8 +1430,9 @@ describe("RenderStreamStage", () => {
     expect(clients).toHaveLength(1);
   });
 
-  it("disposes on unmount", () => {
+  it("disposes on unmount", async () => {
     mountStage();
+    await flushPromises();
     wrapper!.unmount();
     wrapper = null;
     expect(clients[0].disposed).toBe(true);
@@ -1326,6 +1441,7 @@ describe("RenderStreamStage", () => {
   it("disposes after 60 s hidden and rejoins fresh when visible; a short hide costs nothing", async () => {
     vi.useFakeTimers();
     mountStage();
+    await flushPromises();
     setVisibility("hidden");
     await vi.advanceTimersByTimeAsync(59_000);
     setVisibility("visible");
@@ -1338,7 +1454,7 @@ describe("RenderStreamStage", () => {
     expect(wrapper!.get('[data-testid="render-stream-stage"]').attributes("data-stream-phase")).toBe("suspended");
 
     setVisibility("visible");
-    await nextTick();
+    await flushPromises();
     expect(clients).toHaveLength(2);
     expect(clients[1].connects).toBe(1);
     // The disposed client lost the old canvas's WebGL context.
@@ -1355,6 +1471,7 @@ describe("RenderStreamStage", () => {
 
     it("asks once, then replaces the client with a different descriptor", async () => {
       mountStage();
+      await flushPromises();
       clients[0].emit(unauthorized);
       await nextTick();
       expect(wrapper!.emitted("refresh-endpoint")).toHaveLength(1);
@@ -1363,7 +1480,7 @@ describe("RenderStreamStage", () => {
       expect(status().text()).toBe("Connecting…");
 
       await wrapper!.setProps({ endpoint: fresh });
-      await nextTick();
+      await flushPromises();
       expect(clients[0].disposed).toBe(true);
       expect(clients[1].options.endpoint).toEqual({ ...receiverEndpoint, url: fresh.url, token: fresh.token });
       expect(clients[1].connects).toBe(1);
@@ -1378,6 +1495,7 @@ describe("RenderStreamStage", () => {
 
     it("stops when the seat answers with the same descriptor", async () => {
       mountStage();
+      await flushPromises();
       clients[0].emit(unauthorized);
       await nextTick();
       await wrapper!.setProps({ endpoint: { ...endpoint } });
@@ -1389,6 +1507,7 @@ describe("RenderStreamStage", () => {
     it("stops when no descriptor arrives in time", async () => {
       vi.useFakeTimers();
       mountStage({ refreshTimeoutMs: 5_000 });
+      await flushPromises();
       clients[0].emit(unauthorized);
       await vi.advanceTimersByTimeAsync(4_999);
       expect(wrapper!.emitted("failed")).toBeUndefined();
@@ -1398,9 +1517,10 @@ describe("RenderStreamStage", () => {
 
     it("asks again after a drawn frame", async () => {
       mountStage();
+      await flushPromises();
       clients[0].emit(unauthorized);
       await wrapper!.setProps({ endpoint: fresh });
-      await nextTick();
+      await flushPromises();
       clients[1].emit({ kind: "streaming", firstFrame: true });
       clients[1].emit(unauthorized);
       await nextTick();
@@ -1414,6 +1534,7 @@ describe("RenderStreamStage", () => {
 
     it("toggles every module without disposing, reconnecting or replacing the canvas", async () => {
       mountStage({ sendInput: vi.fn() });
+      await flushPromises();
       const original = clients[0];
       const canvas = original.options.canvas;
       expect(ids(original)).toEqual([
@@ -1434,6 +1555,7 @@ describe("RenderStreamStage", () => {
 
     it("a setting the modules do not read never remounts", async () => {
       mountStage();
+      await flushPromises();
       mirrorSettings.tapToFocus = !mirrorSettings.tapToFocus;
       await nextTick();
       await nextTick();
@@ -1445,9 +1567,10 @@ describe("RenderStreamStage", () => {
     it("a seat relaunched at a new presentation width remounts on the new descriptor", async () => {
       mirrorSettings.uiScaling = true;
       mountStage();
+      await flushPromises();
       const wide = { ...endpoint, url: "ws://127.0.0.1:12/render-stream", presentation: [2340, 1080] as [number, number] };
       await wrapper!.setProps({ endpoint: wide });
-      await nextTick();
+      await flushPromises();
       expect(clients[0].disposed).toBe(true);
       expect(clients[0].setEndpoint).not.toHaveBeenCalled(); // the stale client is replaced, not re-pointed
       expect(clients).toHaveLength(2);
@@ -1459,13 +1582,14 @@ describe("RenderStreamStage", () => {
     it("a suspended stage remounts nothing, and builds from the current settings when it wakes", async () => {
       vi.useFakeTimers();
       mountStage();
+      await flushPromises();
       setVisibility("hidden");
       await vi.advanceTimersByTimeAsync(60_000);
       mirrorSettings.confirmTap = true;
       await nextTick();
       expect(clients).toHaveLength(1);
       setVisibility("visible");
-      await nextTick();
+      await flushPromises();
       expect(clients).toHaveLength(2);
       expect(ids(clients[1])).toEqual(["couchcoop.intentBob", "couchcoop.decor", "couchcoop.confirmTap"]);
     });
@@ -1476,7 +1600,7 @@ describe("RenderStreamStage", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockImplementation(() => canvasRect);
     mirrorSettings.confirmTap = true;
     const sent: MirrorInputMessage[] = [];
-    mountDrawnStage({ endpoint: { ...endpoint, presentation: [presentationWidth, 1080] }, sendInput: (m: MirrorInputMessage) => sent.push(m) });
+    await mountDrawnStage({ endpoint: { ...endpoint, presentation: [presentationWidth, 1080] }, sendInput: (m: MirrorInputMessage) => sent.push(m) });
     const fake = clients[0];
     // The tap lands on a shop item's child (20 → 10); its oversized subtree must never size the confirm button.
     fake.clientToGame = vi.fn(() => ({ point: { x: 640, y: 360 }, item: 20, drawn: { x: 640, y: 360 } }));
@@ -1570,9 +1694,10 @@ describe("RenderStreamStage", () => {
 
   it("hands a changed descriptor to the client", async () => {
     mountStage();
+    await flushPromises();
     const next = { ...endpoint, url: "ws://127.0.0.1:10/render-stream" };
     await wrapper!.setProps({ endpoint: next });
-    await nextTick();
+    await flushPromises();
     expect(clients[0].disposed).toBe(true);
     expect(clients[1].options.endpoint).toEqual({ ...receiverEndpoint, url: next.url });
   });
@@ -1593,7 +1718,7 @@ describe("RenderStreamStage", () => {
       vi.stubGlobal("cancelAnimationFrame", () => {});
       try {
         const sent: MirrorInputMessage[] = [];
-        mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+        await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
         clients[0].clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: null, drawn: { x, y } }));
         let canvas = wrapper!.get('[data-testid="render-stream-canvas"]').element;
         mouse(canvas, "pointermove", 100, 50, 0);
@@ -1604,7 +1729,7 @@ describe("RenderStreamStage", () => {
         window.history.replaceState(null, "", "?moveFlush=frame");
         const batched: MirrorInputMessage[] = [];
         const before = clients.length;
-        mountDrawnStage({ sendInput: (m: MirrorInputMessage) => batched.push(m) });
+        await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => batched.push(m) });
         clients[before].clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: null, drawn: { x, y } }));
         canvas = wrapper!.get('[data-testid="render-stream-canvas"]').element;
         mouse(canvas, "pointermove", 120, 60, 0);
@@ -1620,7 +1745,7 @@ describe("RenderStreamStage", () => {
 
     it("opens the client's ungated window on every pointer message it sends", async () => {
       const sent: MirrorInputMessage[] = [];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
       clients[0].clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: null, drawn: { x, y } }));
       const canvas = wrapper!.get('[data-testid="render-stream-canvas"]').element;
       expect(clients[0].noteLocalInput).not.toHaveBeenCalled();
@@ -1630,41 +1755,46 @@ describe("RenderStreamStage", () => {
       expect(clients[0].noteLocalInput).toHaveBeenCalledTimes(1);
     });
 
-    it("passes the low-latency QA switches from the URL only when present", () => {
+    it("passes the low-latency QA switches from the URL only when present", async () => {
       try {
         mountStage();
+        await flushPromises();
         expect(clients[0].options).not.toHaveProperty("lowLatencyGate");
         expect(clients[0].options).not.toHaveProperty("measureGpuLag");
         wrapper!.unmount();
         window.history.replaceState(null, "", "?lowLatencyGate=0&measureGpuLag=1");
         const before = clients.length;
         mountStage();
+        await flushPromises();
         expect(clients[before].options).toMatchObject({ lowLatencyGate: false, measureGpuLag: true });
         wrapper!.unmount();
         window.history.replaceState(null, "", "?lowLatencyGate=1");
         const third = clients.length;
         mountStage();
+        await flushPromises();
         expect(clients[third].options).toMatchObject({ lowLatencyGate: true });
         expect(clients[third].options).not.toHaveProperty("lowLatencyContext");
         wrapper!.unmount();
         window.history.replaceState(null, "", "?lowLatencyAlpha=0&lowLatencyBuffer=rgba16f");
         const fourth = clients.length;
         mountStage();
+        await flushPromises();
         expect(clients[fourth].options).toMatchObject({ lowLatencyContext: { alpha: false, drawingBuffer: "rgba16f" } });
         wrapper!.unmount();
         window.history.replaceState(null, "", "?lowLatencyAlpha=maybe&lowLatencyBuffer=rgb565");
         const fifth = clients.length;
         mountStage();
+        await flushPromises();
         expect(clients[fifth].options).not.toHaveProperty("lowLatencyContext");
       } finally {
         window.history.replaceState(null, "", "/");
       }
     });
 
-    it("passes the streamed widget policy to touch input", () => {
+    it("passes the streamed widget policy to touch input", async () => {
       const sent: MirrorInputMessage[] = [];
       mirrorSettings.tapToFocus = true;
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
       const fake = clients[0];
       fake.clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: 7, drawn: { x, y } }));
       const policy = fake.options.extensions!.find((e) => e.id === "couchcoop.pointerTargets")!;
@@ -1685,7 +1815,7 @@ describe("RenderStreamStage", () => {
     it("survives an access-generation change: the new sender gets it, a press held from before is retired silently", async () => {
       const oldSend: MirrorInputMessage[] = [];
       const newSend: MirrorInputMessage[] = [];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => oldSend.push(m), accessGeneration: 1 });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => oldSend.push(m), accessGeneration: 1 });
       clients[0].clientToGame = vi.fn((x: number, y: number) => ({ point: { x: x * 2, y: y * 2 }, item: null, drawn: { x, y } }));
       const canvas = wrapper!.get('[data-testid="render-stream-canvas"]').element;
       mouse(canvas, "pointerdown", 10, 20, 1);
@@ -1716,6 +1846,7 @@ describe("RenderStreamStage", () => {
       const sent: MirrorInputMessage[] = [];
       mountStage({ negotiated: true, presentationEpoch: 1, presentationRevision: 3,
         sendInput: (message: MirrorInputMessage) => sent.push(message) });
+      await flushPromises();
       const current = clients[0];
       current.clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: null, drawn: { x, y } }));
       current.emit({ kind: "streaming", firstFrame: true });
@@ -1752,6 +1883,7 @@ describe("RenderStreamStage", () => {
       const sent: MirrorInputMessage[] = [];
       mountStage({ negotiated: true, presentationEpoch: 1, presentationRevision: 1, streamSessionId: "S1",
         sendInput: (message: MirrorInputMessage) => sent.push(message) });
+      await flushPromises();
       const current = clients[0];
       current.clientToGame = vi.fn((x, y) => ({ point: { x, y }, item: null, drawn: { x, y } }));
       current.emit({ kind: "streaming", firstFrame: true });
@@ -1817,9 +1949,10 @@ describe("RenderStreamStage", () => {
       delete (navigator as unknown as { getGamepads?: unknown }).getGamepads;
     });
 
-    it("forwards key edges to sendInput, and stays deaf on a view-only stage", () => {
+    it("forwards key edges to sendInput, and stays deaf on a view-only stage", async () => {
       const sent: MirrorInputMessage[] = [];
       mountStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await flushPromises();
       key("keydown", "KeyE");
       key("keyup", "KeyE");
       expect(sent).toEqual([]);
@@ -1835,12 +1968,13 @@ describe("RenderStreamStage", () => {
       wrapper = null;
 
       mountStage();
+      await flushPromises();
       expect(() => key("keydown", "KeyE")).not.toThrow();
     });
 
-    it("opens the client's ungated window on every key message it sends, not on ignored keys", () => {
+    it("opens the client's ungated window on every key message it sends, not on ignored keys", async () => {
       const sent: MirrorInputMessage[] = [];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
       key("keydown", "ShiftLeft");
       expect(clients[0].noteLocalInput).not.toHaveBeenCalled();
       key("keydown", "KeyE");
@@ -1854,6 +1988,7 @@ describe("RenderStreamStage", () => {
       const sent: MirrorInputMessage[] = [];
       pads = [padWith()];
       mountStage({ sendInput: (m: MirrorInputMessage) => sent.push(m), inputEnabled: false });
+      await flushPromises();
       key("keydown", "KeyE");
       key("keyup", "KeyE");
       pads = [padWith([0])];
@@ -1884,21 +2019,20 @@ describe("RenderStreamStage", () => {
     it("retires held keys silently on a presentation replacement", async () => {
       vi.useFakeTimers();
       const sent: MirrorInputMessage[] = [];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
       key("keydown", "KeyA");
       setVisibility("hidden");
       expect(keys(sent)).toEqual(["KeyA:down", "KeyA:up"]);
       await vi.advanceTimersByTimeAsync(60_000); // the hidden dispose
       setVisibility("visible");
-      await nextTick();
+      await flushPromises();
       expect(clients).toHaveLength(2);
       clients[1].emit({ kind: "streaming", firstFrame: true });
       sent.length = 0;
 
       key("keydown", "KeyD");
       await wrapper!.setProps({ endpoint: { ...endpoint, url: "ws://127.0.0.1:10/render-stream", presentation: [2340, 1080] } });
-      await nextTick();
-      await nextTick();
+      await flushPromises();
       expect(clients).toHaveLength(3);
       expect(keys(sent)).toEqual(["KeyD:down"]);
       key("keyup", "KeyD"); // the new capture never latched it: no second release
@@ -1915,7 +2049,7 @@ describe("RenderStreamStage", () => {
 
     it("releases what is held when a setting goes off, and listens again when it comes back", async () => {
       const sent: MirrorInputMessage[] = [];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
       key("keydown", "KeyE");
       mirrorSettings.keyboard = false;
       await nextTick();
@@ -1933,7 +2067,7 @@ describe("RenderStreamStage", () => {
       const oldSend: MirrorInputMessage[] = [];
       const newSend: MirrorInputMessage[] = [];
       pads = [padWith()];
-      mountDrawnStage({ sendInput: (m: MirrorInputMessage) => oldSend.push(m), accessGeneration: 1 });
+      await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => oldSend.push(m), accessGeneration: 1 });
       await vi.advanceTimersByTimeAsync(50);
       pads = [padWith([0])];
       await vi.advanceTimersByTimeAsync(50);
@@ -1961,6 +2095,7 @@ describe("RenderStreamStage", () => {
       pads = [padWith()];
       mountStage({ negotiated: true, presentationEpoch: 1, presentationRevision: 3,
         sendInput: (message: MirrorInputMessage) => sent.push(message) });
+      await flushPromises();
       const current = clients[0];
       current.emit({ kind: "streaming", firstFrame: true });
       key("keydown", "KeyE");
@@ -2068,7 +2203,7 @@ describe("stream hand-raise button", () => {
   // The seat's tagger tests read the same cases, so these roots must actually receive the cover group.
   it.each(Object.keys(handCoverScreens) as (keyof typeof handCoverScreens)[])("keeps hand chrome visible, dimmed and input-less under %s even when the holder centre is uncovered", async (overlay) => {
     const sent: MirrorInputMessage[] = [];
-    mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+    await mountDrawnStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
     const h = handFrame(overlay);
     h.presence.beforeDraw!(h.frame);
     await flushPromises();
@@ -2116,6 +2251,7 @@ describe("stream hand-raise button", () => {
     activateDisplayLayout(true);
     setLayoutScale(0.4);
     mountStage({ endpoint: { ...endpoint, presentation: [width, 1080] }, sendInput: vi.fn() });
+    await flushPromises();
     expect(wrapper!.find('[data-testid="mirror-hand-raise-button"]').exists()).toBe(false);
     const h = handFrame();
     h.presence.beforeDraw!(h.frame);
@@ -2145,6 +2281,7 @@ describe("stream hand-raise button", () => {
 
   it("blocks and dims the button under game overlays, cancelling a hold without saving", async () => {
     mountStage({ sendInput: vi.fn() });
+    await flushPromises();
     const h = handFrame();
     h.presence.beforeDraw!(h.frame);
     await flushPromises();
@@ -2187,6 +2324,7 @@ describe("stream hand-raise button", () => {
     mirrorSettings.raiseHandCards = saved;
     const sent: MirrorInputMessage[] = [];
     mountStage({ sendInput: (m: MirrorInputMessage) => sent.push(m) });
+    await flushPromises();
     const h = handFrame();
     h.presence.beforeDraw!(h.frame);
     await flushPromises();
@@ -2225,6 +2363,7 @@ describe("presentation replacement", () => {
     const sent: MirrorInputMessage[] = [];
     mountStage({ presentationEpoch: 7, inputEnabled: false,
       sendInput: (m: MirrorInputMessage) => sent.push(m) });
+    await flushPromises();
     const press = () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyQ" }));
       window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyQ" }));
@@ -2244,6 +2383,7 @@ describe("presentation replacement", () => {
   it("stamps displayed epochs and silently retires held input on replacement", async () => {
     const sent: MirrorInputMessage[] = [];
     mountStage({ presentationEpoch: 3, sendInput: (m: MirrorInputMessage) => sent.push(m) });
+    await flushPromises();
     const key = (type: string, code = "KeyE") => window.dispatchEvent(new KeyboardEvent(type, { code }));
     key("keydown");
     expect(sent).toEqual([]);
@@ -2252,7 +2392,7 @@ describe("presentation replacement", () => {
     expect(sent).toMatchObject([{ kind: "key", key: "KeyE", pressed: true, presentationEpoch: 3 }]);
     sent.length = 0;
     await wrapper!.setProps({ presentationEpoch: 4 });
-    await nextTick();
+    await flushPromises();
     key("keyup");
     expect(sent).toEqual([]);
     clients[1].emit({ kind: "streaming", firstFrame: true });
@@ -2266,10 +2406,11 @@ describe("presentation replacement", () => {
 
   it("reports a first frame for each client and ignores retired status callbacks", async () => {
     mountStage({ presentationEpoch: 1 });
+    await flushPromises();
     clients[0].emit({ kind: "streaming", firstFrame: true });
     expect(wrapper!.emitted("first-frame")).toHaveLength(1);
     await wrapper!.setProps({ presentationEpoch: 2 });
-    await nextTick();
+    await flushPromises();
     expect(clients).toHaveLength(2);
     expect(clients[1].options.canvas).not.toBe(clients[0].options.canvas);
     clients[0].emit({ kind: "streaming", firstFrame: true });
@@ -2285,6 +2426,7 @@ describe("presentation replacement", () => {
     { webTransport: { url: "https://localhost:9/render-stream", certificateHashes: ["a".repeat(64)] } }
   ])("requires refreshed credentials after unauthorized (%j)", async (change) => {
     mountStage();
+    await flushPromises();
     clients[0].emit({ kind: "failed", reason: "live-connect-failed", detail: "unauthorized" });
     await wrapper!.setProps({ endpoint: { ...endpoint, ...change } });
     expect(clients).toHaveLength(1);
@@ -2314,6 +2456,7 @@ describe("tunnel render-stream transport", () => {
     globalThis.__couchCoopTunnel = { WebSocket: Socket, fetch: fetcher, closed: new Promise(() => {}) };
     try {
       mountStage();
+      await flushPromises();
       await nextTick();
       const factory = clients[0]!.options.transport;
       expect(factory).toBeTypeOf("function");
@@ -2342,6 +2485,7 @@ describe("tunnel render-stream transport", () => {
 
   it("wraps direct carrier transport with the resource cache on a main-thread receiver without a tunnel", async () => {
     mountStage();
+    await flushPromises();
     await nextTick();
     expect(clients[0]!.options.transport).toBeTypeOf("function");
   });
@@ -2349,6 +2493,7 @@ describe("tunnel render-stream transport", () => {
   it("leaves worker receiver options without a custom transport so the worker keeps its default carrier", async () => {
     mirrorSettings.streamReceiverWorker = true;
     mountStage({ createClient: createWorkerClient });
+    await flushPromises();
     await flushPromises();
     expect(clients[0]!.options).toHaveProperty("receiverThread", "worker");
     expect(clients[0]!.options.transport).toBeUndefined();

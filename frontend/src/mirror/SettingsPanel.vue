@@ -137,6 +137,7 @@ const newRenderer = computed<boolean>({
     persistMirrorSetting("renderer", settings.renderer);
     // A deliberate switch is a fresh start: forget this session's stop, then derive what renders.
     renderStreamContext.stopped = null;
+    renderStreamContext.coreLoadFailed = false;
     syncRuntimeRenderer(settings);
   }
 });

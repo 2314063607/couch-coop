@@ -17,7 +17,10 @@ import {
 } from "@/mirror/mirrorSettings";
 import {
   computeRenderStreamAvailability,
+  installRenderStreamDiagnostics,
   isLoopbackHttpPage,
+  recordRenderStreamDiagnostic,
+  recordRenderStreamDiagnosticStats,
   seatRendererRequest,
   qaRenderStreamEndpoint,
   renderStreamAvailability,
@@ -35,6 +38,7 @@ import {
   streamSeatAspect,
   measureStreamBox,
   syncRuntimeRenderer,
+  __resetRenderStreamDiagnosticsForTest,
   type RenderStreamAvailabilityInputs
 } from "@/mirror/renderStreamAvailability";
 
@@ -728,6 +732,53 @@ describe("renderStreamAvailability", () => {
     } finally {
       Object.assign(mirrorSettings, { renderer: saved.renderer, renderStreamUrl: saved.url, runtimeRenderer: "mirror" });
       Object.assign(renderStreamContext, { coreLoadFailed: false, stopped: null });
+    }
+  });
+
+  it("retryRenderStream also clears a non-timeout coreLoadFailed so the core really reloads", () => {
+    const saved = { renderer: mirrorSettings.renderer, url: mirrorSettings.renderStreamUrl };
+    try {
+      Object.assign(renderStreamContext, { coreProblem: null, webgl2: true, pageLoopback: true });
+      Object.assign(mirrorSettings, { renderer: "stream", renderStreamUrl: "ws://127.0.0.1:9/render-stream" });
+      syncRuntimeRenderer();
+
+      stopRenderStream("core-load-failed: GET wasm answered HTTP 502");
+      expect(renderStreamContext.coreLoadFailed).toBe(true);
+      expect(renderStreamAvailability.value.reason).toBe("core-build");
+      expect(mirrorSettings.runtimeRenderer).toBe("mirror");
+
+      retryRenderStream();
+      expect(renderStreamContext.coreLoadFailed).toBe(false);
+      expect(renderStreamContext.stopped).toBeNull();
+      expect(renderStreamAvailability.value.available).toBe(true);
+      expect(mirrorSettings.runtimeRenderer).toBe("stream");
+    } finally {
+      Object.assign(mirrorSettings, { renderer: saved.renderer, renderStreamUrl: saved.url, runtimeRenderer: "mirror" });
+      Object.assign(renderStreamContext, { coreLoadFailed: false, stopped: null });
+    }
+  });
+
+  it("keeps a 40-entry diagnostic ring and a read-only window snapshot independent of any stage", () => {
+    __resetRenderStreamDiagnosticsForTest();
+    try {
+      installRenderStreamDiagnostics();
+      for (let i = 0; i < 45; i++) recordRenderStreamDiagnostic("test-event", { index: i });
+      recordRenderStreamDiagnosticStats({ carrier: "websocket", creditRttMsP50: 55, getRetries: 4 });
+      renderStreamContext.stopped = "descriptor gone";
+
+      const accessor = window.__couchCoopRenderStreamHistory;
+      expect(accessor).toBeTypeOf("function");
+      const snapshot = accessor!();
+      expect(snapshot.events).toHaveLength(40);
+      expect(snapshot.events[0]).toMatchObject({ kind: "test-event", detail: JSON.stringify({ index: 5 }) });
+      expect(snapshot.events.at(-1)).toMatchObject({ detail: JSON.stringify({ index: 44 }) });
+      expect(snapshot.lastStats).toEqual({ carrier: "websocket", creditRttMsP50: 55, getRetries: 4 });
+      expect(snapshot.stopped).toBe("descriptor gone");
+
+      snapshot.events.length = 0;
+      expect(window.__couchCoopRenderStreamHistory!().events).toHaveLength(40);
+    } finally {
+      __resetRenderStreamDiagnosticsForTest();
     }
   });
 });

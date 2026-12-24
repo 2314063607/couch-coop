@@ -38,6 +38,71 @@ import { mirrorDesignSize } from "@/mirror/mirrorDesign";
 import { mirrorSettings, type MirrorSettings } from "@/mirror/mirrorSettings";
 import { renderStreamCoreConfig, type RenderStreamCoreProblem } from "@/mirror/renderStreamCore";
 
+export interface RenderStreamDiagnosticEvent {
+  at: number;
+  kind: string;
+  detail?: string;
+}
+
+export interface RenderStreamDiagnosticsSnapshot {
+  events: RenderStreamDiagnosticEvent[];
+  lastStats: unknown;
+  stopped: string | null;
+}
+
+declare global {
+  interface Window {
+    __couchCoopRenderStreamHistory?: () => RenderStreamDiagnosticsSnapshot;
+  }
+}
+
+const RENDER_STREAM_DIAGNOSTIC_LIMIT = 40;
+const diagnosticEvents: RenderStreamDiagnosticEvent[] = [];
+let lastDiagnosticStats: unknown = null;
+
+function diagnosticDetail(detail: unknown): string | undefined {
+  if (detail === undefined) return undefined;
+  if (typeof detail === "string") return detail;
+  if (detail instanceof Error) return detail.message || String(detail);
+  if (detail === null || typeof detail !== "object") return String(detail);
+  try {
+    return JSON.stringify(detail);
+  } catch {
+    return String(detail);
+  }
+}
+
+/** Append one event to the page-lifetime ring (capped at 40 entries); never depends on a mounted stage. */
+export function recordRenderStreamDiagnostic(kind: string, detail?: unknown): void {
+  const text = diagnosticDetail(detail);
+  diagnosticEvents.push(text === undefined ? { at: Date.now(), kind } : { at: Date.now(), kind, detail: text });
+  if (diagnosticEvents.length > RENDER_STREAM_DIAGNOSTIC_LIMIT) {
+    diagnosticEvents.splice(0, diagnosticEvents.length - RENDER_STREAM_DIAGNOSTIC_LIMIT);
+  }
+}
+
+/** Keep the last client stats snapshot across stage disposal and fallback to the old renderer. */
+export function recordRenderStreamDiagnosticStats(snapshot: unknown): void {
+  if (snapshot !== undefined && snapshot !== null) lastDiagnosticStats = snapshot;
+}
+
+/** Install the read-only QA/support accessor on `window` once (idempotent). */
+export function installRenderStreamDiagnostics(): void {
+  if (typeof window === "undefined") return;
+  window.__couchCoopRenderStreamHistory = (): RenderStreamDiagnosticsSnapshot => ({
+    events: diagnosticEvents.map((event) => ({ ...event })),
+    lastStats: lastDiagnosticStats,
+    stopped: renderStreamContext.stopped
+  });
+}
+
+export function __resetRenderStreamDiagnosticsForTest(): void {
+  diagnosticEvents.length = 0;
+  lastDiagnosticStats = null;
+}
+
+installRenderStreamDiagnostics();
+
 /** After this long in a hidden tab the stage disposes its client (its heap, and the hub's carried set for us, are
  * freed); a visible tab then reconnects as a fresh join. */
 export const RENDER_STREAM_HIDDEN_DISPOSE_MS = 60_000;
@@ -400,9 +465,10 @@ export function syncRuntimeRenderer(settings: MirrorSettings = mirrorSettings): 
 export function stopRenderStream(reason: string, settings: MirrorSettings = mirrorSettings): void {
   renderStreamContext.stopped = reason;
   // A load that timed out (`core-load-failed: timeout after <ms> ms in <steps>`) only stops this attempt: a slow
-  // phone loads the core in about a second, so the 30 s deadline means a passing network or server stall, and
-  // "Try again" should load it again. Any other load failure (a stale core, say) holds for the session.
+  // phone loads the core slowly on a weak link, so a timeout or non-stale fetch failure is only a stop for this
+  // attempt. `retryRenderStream` clears `coreLoadFailed` so an explicit or automatic retry reloads it afresh.
   if (/^core-load-failed\b(?!: timeout\b)/.test(reason)) renderStreamContext.coreLoadFailed = true;
+  recordRenderStreamDiagnostic("stopped", reason);
   syncRuntimeRenderer(settings);
 }
 
@@ -410,6 +476,7 @@ export function stopRenderStream(reason: string, settings: MirrorSettings = mirr
 export function retryRenderStream(settings: MirrorSettings = mirrorSettings): void {
   if (settings.renderer !== "stream") return;
   renderStreamContext.stopped = null;
+  renderStreamContext.coreLoadFailed = false;
   if (renderStreamContext.rendererState?.state === "failed") renderStreamContext.rendererState = null;
   renderStreamContext.retryRequest += 1;
   syncRuntimeRenderer(settings);

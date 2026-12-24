@@ -107,17 +107,30 @@ describe("resolveCachedImageBlobUrl", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("evicts the least-recently-used blob and revokes its object URL over budget", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => makeResponse(new Uint8Array(60))));
+  it("evicts over-budget lookup index entries without ever revoking delivered blob URLs", async () => {
+    const fetchSpy = vi.fn(async () => makeResponse(new Uint8Array(60)));
+    vi.stubGlobal("fetch", fetchSpy);
     const a = await resolveCachedImageBlobUrl(ASSET_A);
     const b = await resolveCachedImageBlobUrl(ASSET_B);
+    const img = document.createElement("img");
+    img.src = a;
+
     __setCachedImageBlobBudgetForTest(120); // three 60-byte entries exceed 120 -> only oldest evicted
     const cUrl = "/res/images/cached-blob-c.png?b=build1";
     await resolveCachedImageBlobUrl(cUrl);
     expect(peekCachedImageBlobUrl(ASSET_A)).toBeNull();
-    expect(revoked).toContain(a);
+    expect(revoked).not.toContain(a);
     expect(revoked).not.toContain(b);
     expect(peekCachedImageBlobUrl(cUrl)).not.toBeNull();
+    expect(img.src).toBe(a);
+
+    // A later miss for the evicted logical URL re-fetches a FRESH blob URL and leaves the old one live.
+    const aAgain = await resolveCachedImageBlobUrl(ASSET_A);
+    expect(aAgain).not.toBe(a);
+    expect(aAgain).toMatch(/^blob:/);
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(peekCachedImageBlobUrl(ASSET_A)).toBe(aAgain);
+    expect(revoked).toHaveLength(0);
   });
 });
 
@@ -176,5 +189,20 @@ describe("rewriteCssUrlsWithBlobs", () => {
   it("assetKeyForUrl resolves relative asset urls", () => {
     expect(assetKeyForUrl(ASSET_A)).not.toBeNull();
     expect(assetKeyForUrl("/res/no-version.png")).toBeNull();
+  });
+});
+
+// Kept last: pagehide is a once-listener for the whole page lifetime.
+describe("pagehide blob release", () => {
+  it("revokes every created blob URL only on pagehide", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => makeResponse(new Uint8Array([1, 2]))));
+    const a = await resolveCachedImageBlobUrl(ASSET_A);
+    const b = await resolveCachedImageBlobUrl(ASSET_B);
+    expect(revoked).toHaveLength(0);
+
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(revoked).toEqual(expect.arrayContaining([a, b]));
+    expect(peekCachedImageBlobUrl(ASSET_A)).toBeNull();
   });
 });

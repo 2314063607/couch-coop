@@ -7,7 +7,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { __resetAtlasCacheForTest, preloadAtlas } from "@/mirror/atlasBaker";
-import { warmImage } from "@/mirror/textureCache";
+import {
+  __resetTextureCacheForTest,
+  __textureWaitersForTest,
+  naturalSize,
+  onTextureSizesResolved,
+  RETRY_COOLDOWN_MS,
+  setTextureStyleNode,
+  warmImage
+} from "@/mirror/textureCache";
 
 let images: FakeImage[] = [];
 
@@ -41,13 +49,16 @@ class FakeImage {
 beforeEach(() => {
   images = [];
   __resetAtlasCacheForTest();
+  __resetTextureCacheForTest();
   vi.stubGlobal("Image", FakeImage as unknown as typeof Image);
   vi.stubGlobal("createImageBitmap", undefined);
 });
 
 afterEach(() => {
+  __resetTextureCacheForTest();
   vi.unstubAllGlobals();
   __resetAtlasCacheForTest();
+  vi.useRealTimers();
 });
 
 describe("image listener hygiene", () => {
@@ -76,5 +87,61 @@ describe("image listener hygiene", () => {
     expect(images[1].liveListeners()).toBe(2);
     images[1].fire("error");
     expect(images[1].liveListeners()).toBe(0);
+  });
+});
+
+describe("textureCache warm retry cooldown", () => {
+  it("retries a failed warm only after RETRY_COOLDOWN_MS and then resolves naturalSize for awaiting nodes", () => {
+    vi.useFakeTimers();
+    const url = "/res/images/retry-ninepatch.png";
+    const seen: string[][] = [];
+    const off = onTextureSizesResolved(ids => seen.push([...ids]));
+    setTextureStyleNode("endturn-bg");
+    expect(naturalSize(url)).toBeNull();
+    setTextureStyleNode(null);
+
+    warmImage(url);
+    expect(images).toHaveLength(1);
+    images[0].fire("error");
+    expect(images[0].liveListeners()).toBe(0);
+    expect(__textureWaitersForTest(url)).toEqual(["endturn-bg"]);
+
+    // Within the cooldown window, repeated warm requests must NOT issue a new load.
+    warmImage(url);
+    expect(images).toHaveLength(1);
+    vi.advanceTimersByTime(RETRY_COOLDOWN_MS - 1);
+    warmImage(url);
+    expect(images).toHaveLength(1);
+    expect(naturalSize(url)).toBeNull();
+
+    // After the cooldown elapses, the next warm issues a fresh load and settles normally.
+    vi.advanceTimersByTime(1);
+    warmImage(url);
+    expect(images).toHaveLength(2);
+    images[1].naturalWidth = 284;
+    images[1].naturalHeight = 110;
+    images[1].fire("load");
+
+    expect(images[1].liveListeners()).toBe(0);
+    expect(naturalSize(url)).toEqual({ width: 284, height: 110 });
+    expect(seen).toEqual([["endturn-bg"]]);
+    expect(__textureWaitersForTest(url)).toEqual([]);
+    off();
+  });
+
+  it("treats a load with zero naturalWidth as a failure and keeps awaiters for the retry", () => {
+    vi.useFakeTimers();
+    const url = "/res/images/zero-size.png";
+    warmImage(url);
+    images[0].naturalWidth = 0;
+    images[0].fire("load");
+    expect(images[0].liveListeners()).toBe(0);
+    expect(naturalSize(url)).toBeNull();
+    warmImage(url);
+    expect(images).toHaveLength(1);
+
+    vi.advanceTimersByTime(RETRY_COOLDOWN_MS);
+    warmImage(url);
+    expect(images).toHaveLength(2);
   });
 });
