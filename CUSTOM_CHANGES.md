@@ -126,6 +126,14 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 
 ## 维护本文
 
+### 后续修复：已加入玩家残留加载记录
+
+自动预览主机画面的连接在停止观看或失去授权后撤销预览记录；正式加入会替换同一连接的预览，
+避免把取消的预览保存成“正在加载游戏画面”的历史警告。保留协调连接及真正失败的诊断，
+不按设备名称合并不同浏览器连接，不新增轮询。
+源码入口：[ConnectionRegistry.cs](src/CouchCoop.Mod/Connections/ConnectionRegistry.cs)、
+[CouchCoopWebSocketConnection.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.cs)。
+
 ### 后续增加：主机网络悬浮面板与旧座位恢复
 
 - 主机游戏中增加可拖动、收起的“浏览器网络”面板，按浏览器页面显示玩家名、延迟、探测超时率、

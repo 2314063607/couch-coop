@@ -8,6 +8,7 @@ internal static class ConnectionRegistryTests
     public static void Run()
     {
         AnonymousRowsAndMonotonicStages();
+        WithdrawnPreviewDoesNotLeaveALoadingRow();
         IdenticalDeviceLabelsRemainDistinct();
         ConfirmedCauseReplacesOnlyTransportSymptom();
         RetryFencesOldAttemptAndPreservesIssue();
@@ -21,6 +22,58 @@ internal static class ConnectionRegistryTests
         CloseDismissOverflowAndDedupe();
         HostingEndedKeepsTheEvidenceAndResetsTheLiveRow();
         CouchSeatFactIsCapturedWhenTheIssueIsRecorded();
+    }
+
+    private static void WithdrawnPreviewDoesNotLeaveALoadingRow()
+    {
+        var time = new FakeTime();
+        var registry = new ConnectionRegistry(time);
+        var preview = Guid.NewGuid();
+        var player = Guid.NewGuid();
+        registry.Connected(preview, "same phone");
+        var oldAttempt = registry.BeginAttempt(preview, automaticView: true);
+        registry.ConfigureView(preview, requiresChild: false);
+        registry.Advance(preview, ConnectionStage.LoadingView);
+        time.Advance(1_220_000);
+        registry.NoticeSlowView(preview);
+        registry.Connected(player, "same phone");
+        var playerAttempt = registry.BeginAttempt(player);
+        registry.ConfigureView(player, requiresChild: true, reused: true);
+        registry.Advance(player, ConnectionStage.LoadingView);
+        registry.SetReadiness(player, member: true, childBrowser: true);
+        registry.Presented(player, playerAttempt);
+
+        registry.WithdrawAutomaticView(preview);
+        Assert(registry.Snapshot().Rows is [{ Id: var id, Stage: ConnectionStage.Complete }] && id == player,
+            "ending a passive preview removes its loading row and warning while the player's row remains");
+        Assert(!registry.Presented(preview, oldAttempt), "late preview receipts cannot revive the retired attempt");
+        registry.WithdrawAutomaticView(player);
+        Assert(registry.Snapshot().Rows.Single().Id == player, "watch withdrawal cannot retire an explicit player join");
+
+        var retry = registry.BeginAttempt(preview);
+        registry.SetDisplayName(preview, "player retry");
+        registry.ConfigureView(preview, requiresChild: false);
+        registry.Advance(preview, ConnectionStage.LoadingView);
+        registry.Presented(preview, retry);
+        Assert(registry.Snapshot().Rows.Count(row => row.Stage == ConnectionStage.Complete) == 2,
+            "the same coordination socket can make a new explicit join after preview withdrawal");
+
+        registry.BeginAttempt(preview, automaticView: true);
+        registry.ConfigureView(preview, requiresChild: false);
+        registry.Advance(preview, ConnectionStage.LoadingView);
+        time.Advance(30_000);
+        registry.NoticeSlowView(preview);
+        registry.BeginAttempt(preview);
+        Assert(registry.Snapshot().Rows.Count == 2 && registry.Snapshot().Rows.All(row => row.Issue is null),
+            "an explicit join supersedes its passive preview without archiving a phantom loading warning");
+
+        var failed = Guid.NewGuid();
+        registry.Connected(failed, "other phone");
+        registry.BeginAttempt(failed, automaticView: true);
+        registry.Fail(failed, "browser-render-failed", "render failed", "retry");
+        registry.WithdrawAutomaticView(failed);
+        Assert(registry.Snapshot().Rows.Any(row => row.Id == failed && row.Issue?.Code == "browser-render-failed"),
+            "withdrawal preserves genuine failure reports");
     }
 
     private static void CouchSeatFactIsCapturedWhenTheIssueIsRecorded()

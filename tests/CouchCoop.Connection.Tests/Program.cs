@@ -1,5 +1,12 @@
 using CouchCoop.Mod.Tests;
 
+if (args is ["--registry"])
+{
+    ConnectionRegistryTests.Run();
+    Console.WriteLine("connections: registry ok");
+    return;
+}
+
 if (args is ["--ws-lifecycle"])
 {
     await WebSocketJoinLifecycleTests.RunAsync();

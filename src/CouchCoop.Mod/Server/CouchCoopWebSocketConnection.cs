@@ -682,6 +682,8 @@ public sealed partial class CouchCoopWebSocketConnection
 
     private void SetWatchRequested(bool requested)
     {
+        if (!requested && !_hostRenderStreamRequested && !_isHeadlessClient && _session is { } previewSession)
+            ConnectionRegistry.Shared.WithdrawAutomaticView(previewSession.Id);
         lock (_sceneLock)
         {
             if (_watchRequested != requested || _watchCounted != requested)
@@ -711,6 +713,8 @@ public sealed partial class CouchCoopWebSocketConnection
     private void OnHostAccessChanged(HostBrowserAccessState state)
     {
         // The authoritative state has already changed synchronously. Do no scene/game reads in this callback.
+        if (!state.Allowed && !_isHeadlessClient && _session is { } previewSession)
+            ConnectionRegistry.Shared.WithdrawAutomaticView(previewSession.Id);
         if (_handTargets is not null) SyncHandTargets();
         if (_accessReady && _watchRequested && !_closing) _ = Task.Run(() => RefreshHostAccessAsync(granted: state.Allowed));
     }

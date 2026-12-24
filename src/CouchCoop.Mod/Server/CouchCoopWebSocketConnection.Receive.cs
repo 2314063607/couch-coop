@@ -246,7 +246,7 @@ public sealed partial class CouchCoopWebSocketConnection
                     SetWatchRequested(on);
                     if (on && AccessState.Allowed && !_isHeadlessClient && ConnectionRegistry.Shared.AttemptId(session.Id) is null)
                     {
-                        var attemptId = ConnectionRegistry.Shared.BeginAttempt(session.Id);
+                        var attemptId = ConnectionRegistry.Shared.BeginAttempt(session.Id, automaticView: true);
                         ConnectionRegistry.Shared.ConfigureView(session.Id, requiresChild: false);
                         ConnectionRegistry.Shared.Advance(session.Id, ConnectionStage.LoadingView);
                         _ = ConnectionRegistry.Shared.NoticeSlowViewWhenDueAsync(session.Id, attemptId, cancellationToken);

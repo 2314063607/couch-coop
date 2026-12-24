@@ -37,7 +37,7 @@ public sealed class ConnectionRegistry
         {
             var now = _time.GetTimestamp();
             var shown = new HashSet<Guid>(_clients.Values.Where(e => e.IssueId is not null).Select(e => e.IssueId!.Value));
-            var rows = _clients.Values.OrderBy(e => e.StartedAtUtc)
+            var rows = _clients.Values.Where(e => !e.Hidden).OrderBy(e => e.StartedAtUtc)
                 .Concat(_issues.Where(pair => !shown.Contains(pair.Key)).Select(pair => pair.Value).OrderByDescending(e => e.StartedAtUtc))
                 .Select(e => Row(e, now)).ToArray();
             return new(_revision, rows, _overflow);
@@ -58,14 +58,17 @@ public sealed class ConnectionRegistry
 
     public void SetDisplayName(Guid id, string? name) => Update(id, e => e.DisplayName = Clean(name, 256));
 
-    public string BeginAttempt(Guid id, ConnectionStage stage = ConnectionStage.Choosing)
+    public string BeginAttempt(Guid id, ConnectionStage stage = ConnectionStage.Choosing, bool automaticView = false)
     {
         lock (_gate)
         {
             if (!_clients.TryGetValue(id, out var entry)) return string.Empty;
+            if (!automaticView) WithdrawAutomaticView(id);
             EndWaitingIssue(entry, ConnectionIssueOutcome.Ended);
             ArchiveCurrent(entry);
             entry.AttemptId = Guid.NewGuid().ToString("N");
+            entry.AutomaticView = automaticView;
+            entry.Hidden = false;
             entry.Issue = null;
             entry.IssueId = null;
             entry.ProcessId = null; entry.ProcessGeneration = null; entry.DetailsExpired = false;
@@ -93,6 +96,26 @@ public sealed class ConnectionRegistry
 
     public void BindProcess(Guid id, int? processId, long generation)
         => Update(id, e => { e.ProcessId = processId; e.ProcessGeneration = generation; });
+
+    /// <summary>Withdraw a passive host preview when its watch or access ends, retaining the coordination socket.</summary>
+    public void WithdrawAutomaticView(Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_clients.TryGetValue(id, out var entry) || !entry.AutomaticView) return;
+            // Real failures remain available to copy; a cancelled preview is not a failed player join.
+            if (entry.Issue is { IsWarning: false }) return;
+            if (entry.IssueId is Guid issueId) _issues.Remove(issueId);
+            entry.Issue = null;
+            entry.IssueId = null;
+            entry.AttemptId = null;
+            entry.AutomaticView = false;
+            entry.Hidden = true;
+            entry.FramePresented = false;
+            SetStage(entry, ConnectionStage.Choosing);
+            Changed();
+        }
+    }
 
     public void BindLogs(Guid id, ConnectionAttemptLogs? logs) => Update(id, e => e.LogSource = logs);
 
@@ -696,6 +719,7 @@ public sealed class ConnectionRegistry
         public string? DeviceLabel;
         public string? DisplayName;
         public string? AttemptId;
+        public bool AutomaticView, Hidden;
         public Guid? IssueId;
         public ConnectionIssue? Issue;
         public DateTimeOffset StartedAtUtc = startedAtUtc;
