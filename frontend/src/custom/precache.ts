@@ -5,7 +5,7 @@ export type CatalogItem = { url: string; key: string; bytes: number };
 export type Catalog = { scope: string; items: CatalogItem[]; totalBytes: number };
 export type CacheRenderer = "classic" | "stream";
 export type PrecachePlan = { items: number; bytes: number; totalItems: number; totalBytes: number; partial: boolean };
-export type PrecacheOptions = { onPlan?: (plan: PrecachePlan) => void };
+export type PrecacheOptions = { onPlan?: (plan: PrecachePlan) => void; pin?: boolean; limit?: number };
 export const PRECACHE_CONCURRENCY = 2;
 export const PRECACHE_MAX_RETRIES = 2;
 export const PRECACHE_IDLE_TIMEOUT_MS = 30_000;
@@ -13,7 +13,14 @@ export const PRECACHE_REQUEST_TIMEOUT_MS = 120_000;
 export const PRECACHE_RETRY_BASE_DELAY_MS = 500;
 export const PRECACHE_RETRY_MAX_DELAY_MS = 4000;
 
-class NonRetryableDownloadError extends Error {}
+let manualRuns = 0;
+export function beginManualPrecache(): void { manualRuns++; }
+export function endManualPrecache(): void { manualRuns = Math.max(0, manualRuns - 1); }
+export function isManualPrecacheRunning(): boolean { return manualRuns > 0; }
+
+class NonRetryableDownloadError extends Error {
+  constructor(message: string, readonly status?: number) { super(message); }
+}
 
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
@@ -109,7 +116,7 @@ async function downloadAttempt(url: string, signal: AbortSignal): Promise<{ body
   try {
     const response = await raceWithAbort(fetch(url, { signal: controller.signal }), controller.signal);
     if (!response.ok) {
-      throw new NonRetryableDownloadError(`资源下载失败（${response.status}），可再次点击继续`);
+      throw new NonRetryableDownloadError(`资源下载失败（${response.status}），可再次点击继续`, response.status);
     }
     const body = await readResponseBody(response, controller.signal, armTimeout);
     return { body, type: response.headers.get("Content-Type") ?? "application/octet-stream" };
@@ -155,7 +162,8 @@ export function selectCatalogItems(items: CatalogItem[], limit = cacheLimit): Ca
   const selected: CatalogItem[] = [];
   let bytes = 0;
   for (const item of items) {
-    if (bytes + item.bytes > limit) break;
+    // Skip an oversized item but keep packing later items that still fit; a prefix break would discard them all.
+    if (bytes + item.bytes > limit) continue;
     selected.push(item);
     bytes += item.bytes;
   }
@@ -164,9 +172,11 @@ export function selectCatalogItems(items: CatalogItem[], limit = cacheLimit): Ca
 
 export async function precache(catalog: Catalog, signal: AbortSignal,
   progress: (done: number, bytes: number) => void, options: PrecacheOptions = {}): Promise<PrecachePlan> {
-  const selected = selectCatalogItems(catalog.items);
+  const limit = options.limit ?? cacheLimit;
+  const pin = options.pin ?? true;
+  const selected = selectCatalogItems(catalog.items, limit);
   if (selected.length === 0 && catalog.items.length > 0)
-    throw new Error(`这份资源目录超过 ${cacheLimitLabel} 缓存上限，无法保留任何资源`);
+    throw new Error(`这份资源目录超过 ${limit === cacheLimit ? cacheLimitLabel : `${limit} 字节`} 缓存上限，无法保留任何资源`);
   const totalBytes = catalog.items.reduce((sum, item) => sum + item.bytes, 0);
   const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0);
   const plan: PrecachePlan = { items: selected.length, bytes: selectedBytes,
@@ -178,10 +188,11 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
   for (const item of selected) {
     signal.throwIfAborted();
     // Touch and pin every surviving item before new downloads can evict anything.
-    if (await readAsset(item.key, { pin: true })) { present.add(item.key); done++; bytes += item.bytes; }
+    if (await readAsset(item.key, { pin })) { present.add(item.key); done++; bytes += item.bytes; }
   }
   progress(done, bytes);
   const missing = selected.filter(item => !present.has(item.key));
+  const skipped = new Set<string>();
   const missingBytes = missing.reduce((sum, item) => sum + item.bytes, 0);
   if (navigator.storage?.estimate && missingBytes > 0) {
     const estimate = await navigator.storage.estimate();
@@ -203,11 +214,21 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
         if (downloads.signal.aborted) throw abortReason(downloads.signal);
         const item = missing[next++];
         if (!item) return;
-        const { body, type } = await downloadWithRetries(item.url, downloads.signal);
-        if (body.byteLength !== item.bytes) throw new Error("主机资源已变化，请刷新资源目录");
-        if (item.key.startsWith("sha256/") && sha256Hex(new Uint8Array(body)) !== item.key.slice(7))
-          throw new Error("新渲染器资源校验失败，请重新下载");
-        await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, true);
+        try {
+          const { body, type } = await downloadWithRetries(item.url, downloads.signal);
+          if (body.byteLength !== item.bytes) throw new Error("主机资源已变化，请刷新资源目录");
+          if (item.key.startsWith("sha256/") && sha256Hex(new Uint8Array(body)) !== item.key.slice(7))
+            throw new Error("新渲染器资源校验失败，请重新下载");
+          if (limit === cacheLimit) await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin);
+          else await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin, limit);
+        } catch (error) {
+          // A catalog item evicted on the host (404/410) must not abort unrelated items in the same pack.
+          if (error instanceof NonRetryableDownloadError && (error.status === 404 || error.status === 410)) {
+            skipped.add(item.key);
+            continue;
+          }
+          throw error;
+        }
         done++; bytes += item.bytes; progress(done, bytes);
       }
     };
@@ -220,9 +241,14 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
       signal.removeEventListener("abort", onAbort);
     }
   }
+  const kept: CatalogItem[] = [];
   for (const item of selected) {
+    if (skipped.has(item.key)) continue;
     signal.throwIfAborted();
-    if (!await readAsset(item.key, { pin: true, touch: false })) throw new Error("部分缓存未能保留，请检查浏览器空间后重试");
+    if (await readAsset(item.key, { pin, touch: false })) kept.push(item);
+    else throw new Error("部分缓存未能保留，请检查浏览器空间后重试");
   }
-  return plan;
+  if (kept.length === plan.items && !plan.partial) return plan;
+  return { items: kept.length, bytes: kept.reduce((sum, item) => sum + item.bytes, 0),
+    totalItems: plan.totalItems, totalBytes: plan.totalBytes, partial: true };
 }

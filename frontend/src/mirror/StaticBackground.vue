@@ -41,6 +41,7 @@ import { MIRROR_RENDERER_KEY } from "@/mirror/rendererKey";
 import { mirrorSettings, staticBgWireValue } from "@/mirror/mirrorSettings";
 import { requestedStageBackend } from "@/mirror/rendererFactory";
 import { decodeStill } from "@/mirror/stillDecode";
+import { peekCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 import { wirePhase } from "@/mirror/wirePhaseTrace";
 // Image failures are deliberately silent in the UI, so the report is the evidence that a request failed.
 import {
@@ -50,6 +51,7 @@ import {
   noteStaticBgLatch
 } from "@/mirror/staticBgReport";
 import { hostUrl } from "@/join/hostBase";
+import { assetVersionSuffix } from "@/join/assetVersion";
 import { STATIC_BACKGROUND_WIDTH } from "@/mirror/hostStaticBackground";
 import { createMirrorState, type MirrorState } from "@/mirror/sceneTree";
 import type { BrowserStaticBackgroundDescriptor } from "@/protocol/browserEnvelope";
@@ -127,7 +129,7 @@ const wireFallback = computed<BrowserStaticBackgroundDescriptor | null>(() => {
         if (match && isCombatBackgroundSceneRoot(node, props.state.nodes)) {
           // Same host-origin treatment the envelope descriptor gets in normalizeStaticBackground, so the two
           // sources of a bg URL stay directly comparable (`next.url === shownUrl.value` below).
-          lastScanResult = { scenePath: path, url: hostUrl(`/bg/${match[1]}?v=2`) };
+          lastScanResult = { scenePath: path, url: hostUrl(`/bg/${match[1]}?v=2`) + assetVersionSuffix(true) };
           break;
         }
         if (familyCandidate === null && isEventBackgroundSceneRoot(node)) {
@@ -136,7 +138,7 @@ const wireFallback = computed<BrowserStaticBackgroundDescriptor | null>(() => {
           // (decode-before-swap) the moment it lands.
           familyCandidate = {
             scenePath: path,
-            url: hostUrl(`/bg/events/${tryParseEventBackgroundSceneId(path)}?v=1`)
+            url: hostUrl(`/bg/events/${tryParseEventBackgroundSceneId(path)}?v=1`) + assetVersionSuffix(true)
           };
         }
         continue;
@@ -148,7 +150,7 @@ const wireFallback = computed<BrowserStaticBackgroundDescriptor | null>(() => {
         const roomPath = staticBgTargetPathOf(node, props.state.nodes)!;
         familyCandidate = {
           scenePath: roomPath,
-          url: hostUrl(`/bg/rooms/${tryParseRoomBackgroundSceneId(roomPath)}?v=2`)
+            url: hostUrl(`/bg/rooms/${tryParseRoomBackgroundSceneId(roomPath)}?v=2`) + assetVersionSuffix(true)
         };
       }
     }
@@ -241,7 +243,7 @@ function armWatchdog(): void {
 // visibly mis-placed (the recovered placement lerp drifts from the shipped game), so those families go blank.
 function deterministicUrlFor(scenePath: string): string | null {
   const match = COMBAT_BG_SCENE_RE.exec(scenePath);
-  return match ? hostUrl(`/bg/${match[1]}?v=2`) : null;
+  return match ? hostUrl(`/bg/${match[1]}?v=2`) + assetVersionSuffix(true) : null;
 }
 
 // One attempt failed (decode error, or the watchdog gave up on it). Take the next rung of the ladder.

@@ -27,6 +27,7 @@ import {
 import { dropSpineClipCacheEntry, loadSpineClip, type LoadedSpineClip } from "@/mirror/spineClip";
 import type { RenderRecord } from "@/mirror/renderer/dom/recordModel";
 import type { SpineGeoclipTimeline } from "@/mirror/renderer/dom/spineGeoclipTimeline";
+import { setCachedImageSrc } from "@/custom/cachedImageBlob";
 
 export interface SpineLayerControllerPorts {
   now(): number;
@@ -110,7 +111,7 @@ export function createSpineLayerController(ports: SpineLayerControllerPorts): Sp
       img.className = CREATURE_PLACEHOLDER_CLASS;
       img.decoding = "async";
       img.alt = "";
-      img.src = mirrorResourceUrl(CREATURE_PLACEHOLDER_RES);
+      setCachedImageSrc(img, mirrorResourceUrl(CREATURE_PLACEHOLDER_RES));
       record.placeholderImg = img;
       record.placeholderKey = null;
       // Attached beside the clip layer when there is one, else straight onto the element. Either way the next

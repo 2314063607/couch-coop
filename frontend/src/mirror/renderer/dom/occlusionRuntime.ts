@@ -26,6 +26,7 @@ import {
   type OcclusionTier
 } from "./walkModel";
 import type { RenderRecord } from "./recordModel";
+import { setCachedImageSrc } from "@/custom/cachedImageBlob";
 
 export interface OcclusionRuntimePorts {
   nodes: () => Map<string, MirrorNode>;
@@ -382,7 +383,7 @@ export function createOcclusionRuntime(ports: OcclusionRuntimePorts): OcclusionR
     img.style.cssText = canvas.style.cssText;
     img.decoding = "sync";
     img.setAttribute("aria-hidden", "true");
-    img.src = url;
+    setCachedImageSrc(img, url);
     parent.insertBefore(img, canvas.nextSibling);
     frozenCanvases.set(canvas, { img, url, display: canvas.style.display });
     canvas.style.display = "none";

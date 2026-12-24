@@ -62,6 +62,22 @@ describe("resource request single-flight", () => {
     expect(cache.writeAsset).toHaveBeenCalledWith(`sha256/${hash}`, expect.objectContaining({ bytes: expect.any(ArrayBuffer) }));
   });
 
+  it("never persists no-store or degraded spine stand-ins and serves cached responses locally", async () => {
+    nativeFetch.mockResolvedValueOnce(new Response("fallback still", {
+      status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Spine-Degraded": "1" }
+    }));
+    const res = await fetch(`http://host/resources/sha256/${hash}`);
+    expect(res.headers.get("X-Spine-Degraded")).toBe("1");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(cache.writeAsset).not.toHaveBeenCalled();
+
+    cache.readAsset.mockResolvedValueOnce({ bytes: new TextEncoder().encode("local").buffer, type: "image/png", used: 1 });
+    const hit = await fetch(`http://host/resources/sha256/${hash}`);
+    expect(hit.headers.get("Content-Length")).toBe("5");
+    expect(await hit.text()).toBe("local");
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("aborts only the caller that cancelled and keeps the shared request alive for another waiter", async () => {
     let resolveFetch!: (response: Response) => void;
     let sharedSignal: AbortSignal | undefined;

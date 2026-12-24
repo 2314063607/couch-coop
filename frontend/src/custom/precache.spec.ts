@@ -72,6 +72,21 @@ describe("bulk resource cache", () => {
     expect(readAsset).not.toHaveBeenCalledWith("second", expect.anything());
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it("skips an oversized item to keep fitting smaller items and tolerates evicted 404 items", async () => {
+    trackCacheWrites();
+    const fetcher = vi.fn(async (url: string) => url.includes("gone")
+      ? new Response("missing", { status: 404 })
+      : new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const big = { ...item, key: "big", url: "/custom/cache/res/big?b=version", bytes: 6_000_000_000 };
+    const small = { ...item, key: "small", url: "/custom/cache/res/small?b=version", bytes: 4 };
+    const gone = { ...item, key: "gone", url: "/custom/cache/res/gone?b=version", bytes: 4 };
+    const plan = await precache({ scope: "host-cached-resources", items: [big, small, gone], totalBytes: big.bytes + 8 },
+      new AbortController().signal, vi.fn(), { pin: false });
+    expect(plan.items).toBe(1);
+    expect(plan.partial).toBe(true);
+    expect(writeAsset).toHaveBeenCalledWith("small", expect.anything(), true, false);
+  });
   it("refuses a single resource larger than the cache limit", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 5_368_709_121 }], totalBytes: 5_368_709_121 },

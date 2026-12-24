@@ -18,10 +18,22 @@ export function assetKey(url: URL): string | null {
     return `legacy/${version}/res/${sha256Hex(new TextEncoder().encode(key))}`;
   }
   if (/^\/(res|spines|bg|models)\//.test(url.pathname) && url.searchParams.has("b"))
-    return url.pathname + url.search;
+    return url.pathname + canonicalSearch(url);
+  if (url.pathname.startsWith("/app/render-stream/") && url.searchParams.has("build"))
+    return url.pathname + canonicalSearch(url);
   if (/^\/app\/.+-[A-Za-z0-9_-]{8,}\.(wasm|js|mjs|css|png|webp|jpg|jpeg|svg|woff2?|ttf|otf|ico)$/i.test(url.pathname) && !url.search)
     return url.pathname;
   return null;
+}
+
+// Order-insensitive query string so minted parameter order differences never split one resource into two keys.
+function canonicalSearch(url: URL): string {
+  const entries = [...url.searchParams.entries()]
+    .sort(([aKey, aValue], [bKey, bValue]) => aKey < bKey ? -1 : aKey > bKey ? 1 : aValue < bValue ? -1 : aValue > bValue ? 1 : 0);
+  const params = new URLSearchParams();
+  for (const [key, value] of entries) params.append(key, value);
+  const text = params.toString();
+  return text ? `?${text}` : "";
 }
 
 type Entry = { bytes: ArrayBuffer; type: string; used: number };
@@ -176,6 +188,17 @@ export async function readAsset(key: string, options: { pin?: boolean; touch?: b
       tx.onerror = tx.onabort = () => entry ? resolve(entry) : reject(tx.error);
     });
   } catch { return undefined; }
+}
+// Existence-only check against the small metadata store: never loads the resource byte array into memory.
+export async function hasAsset(key: string): Promise<boolean> {
+  try {
+    const database = await db();
+    return await new Promise<boolean>(resolve => {
+      const request = database.transaction("sizes").objectStore("sizes").getKey(key);
+      request.onsuccess = () => resolve(request.result !== undefined);
+      request.onerror = () => resolve(false);
+    });
+  } catch { return false; }
 }
 export async function cacheStats(): Promise<{ bytes: number; count: number }> {
   const database = await db();

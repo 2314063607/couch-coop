@@ -72,6 +72,7 @@ import {
   __resetAtlasBakePoolForTest
 } from "@/mirror/atlasBakePool";
 import { nowMs as now } from "@/mirror/pureHelpers";
+import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 
 export interface AtlasRegion {
   x: number;
@@ -188,7 +189,14 @@ function getAtlas(url: string): AtlasEntry {
   };
   img.addEventListener("load", onLoad);
   img.addEventListener("error", onError);
-  img.src = url;
+  if (assetKeyForUrl(url) === null) {
+    img.src = url;
+    return entry;
+  }
+  void resolveCachedImageBlobUrl(url).then(
+    blobUrl => { img.src = blobUrl; },
+    () => { img.src = url; },
+  );
   return entry;
 }
 

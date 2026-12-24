@@ -46,6 +46,26 @@ internal static class HostNetworkMonitorTests
         }
         Check(monitor.Read().Rows.Count == 64 && monitor.Read().Received == 800 + 70 * 300, "bounded memory preserves grand total");
         Console.WriteLine("host network monitor: accounting, reconnect, validation, staleness and capacity passed");
+
+        HostNetworkMonitor.Row Row(string name, double? rtt = 42, int samples = 10, int missed = 1, bool connected = true, long ageMs = 100)
+            => new(name, rtt, samples, missed, 0, 0, 0, 0, connected, ageMs);
+        Check(HostNetworkMonitor.FormatPlayerLines([]).Count == 0, "no players yields no rows");
+        var lines = HostNetworkMonitor.FormatPlayerLines(
+        [
+            Row("乙", rtt: null, samples: 0, missed: 0),
+            Row("甲", rtt: 42.4, samples: 20, missed: 1),
+            Row("甲", rtt: 999, samples: 10, missed: 9, connected: false),
+            Row("已断开", connected: false),
+        ]);
+        Check(lines.Count == 2 && lines[0] == "乙   --   0%" && lines[1] == "甲   42 ms   5%",
+            "connected-only projection formats rtt and loss percent");
+        var deduped = HostNetworkMonitor.FormatPlayerLines(
+        [
+            Row("同名", rtt: 30, ageMs: 5000),
+            Row("同名", rtt: 88, ageMs: 200),
+        ]);
+        Check(deduped.Count == 1 && deduped[0] == "同名   88 ms   10%", "duplicate names keep most recent row");
+        Console.WriteLine("host network overlay projection: filtering, dedup and formatting passed");
     }
 
     private static void Check(bool value, string detail)

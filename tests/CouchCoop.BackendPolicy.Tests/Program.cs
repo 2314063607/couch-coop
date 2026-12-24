@@ -10,6 +10,10 @@ foreach (var prefix in new[] { "/app/", "app/" })
     Check(StaticCachePolicy.Headers($"{prefix}asset.{ext}", [1])["Cache-Control"].Contains("must-revalidate"), "unhashed asset");
     Check(StaticCachePolicy.Headers($"/other/asset-Abcd1234.{ext}", [1])["Cache-Control"].Contains("must-revalidate"), "outside app");
 }
+Check(StaticCachePolicy.Headers("/app/render-stream/rs_gsw_wasm_bg.wasm", [1], contentAddressed: true)["Cache-Control"].Contains("immutable"),
+    "build-qualified core wasm is immutable");
+Check(StaticCachePolicy.Headers("/app/render-stream/rs_gsw_wasm_bg.wasm", [1])["Cache-Control"].Contains("must-revalidate"),
+    "bare core wasm still revalidates");
 
 TestSceneStreamFlowPolicy();
 TestCompressionFlags();

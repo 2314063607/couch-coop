@@ -1,4 +1,5 @@
 using CouchCoop.Mod.Connections;
+using CouchCoop.Mod.Contracts;
 using CouchCoop.Mod.Session;
 using CouchCoop.Mod.Tests;
 
@@ -50,6 +51,144 @@ internal static class CustomPrewarmTests
         await StopsOnlyTheSelectedInstanceAsync();
         await StopsSelectedPrewarmedInstanceAsync();
         await PrewarmsMultipleInstancesConcurrentlyAsync();
+        await PreparesAnonymousPoolForTotalCountAndHidesFromRosterAsync();
+        await ClaimsByNameDeduplicatesAndSharesConcurrentlyAsync();
+        await ShrinksOnlyUnclaimedAnonymousPrewarmsAsync();
+        await ExhaustsPoolWithoutPlaceholderResidueAsync();
+    }
+
+    private static async Task PreparesAnonymousPoolForTotalCountAndHidesFromRosterAsync()
+    {
+        var launches = 0;
+        using var manager = new HeadlessClientManager(_ => new Process(9500 + ++launches),
+            (_, _) => Task.FromResult(true), maxSeatsProbe: () => 7, registerProcessExit: false);
+        if (manager.MaxPrewarmTotalPlayers != 8) throw new Exception("Max total players did not follow the lobby cap.");
+
+        var count = await manager.SetAnonymousPrewarmForTotalPlayersAsync(4);
+        if (count != 3 || manager.AnonymousPrewarmedCount != 3 || manager.PrewarmedCount != 3 || launches != 3)
+            throw new Exception("Total count N=4 did not prepare exactly N-1 anonymous instances.");
+        if (manager.DescribeLiveInstances().Any(instance => instance.Name is not null || !instance.Prewarmed))
+            throw new Exception("Anonymous prewarmed instances were given a name or wrong flag.");
+        if (await manager.SetAnonymousPrewarmForTotalPlayersAsync(4) != 3 || launches != 3)
+            throw new Exception("Repeating the same total count launched duplicate instances.");
+        if (await manager.SetAnonymousPrewarmForTotalPlayersAsync(99) != 7 || launches != 7)
+            throw new Exception("Oversized total count did not clamp to the lobby's maximum.");
+
+        // Prewarmed peers join the ENet lobby immediately; simulate those peers in the game roster and verify the
+        // browser roster projection omits every unclaimed anonymous placeholder while keeping the host row.
+        var lobbySeats = new List<RosterLobbySeat> { new("p:1", "Host", null, true) };
+        for (var slot = 2; slot <= 8; slot++)
+            lobbySeats.Add(new RosterLobbySeat($"p:{1000 + slot}", (1000 + slot).ToString(), null, true));
+        var facts = new RosterFacts("screens/character_select_screen",
+            new RosterLobby("host", "p:1", false, lobbySeats, []), null);
+        var directory = new MirrorSeatDirectory(manager.DescribeSeats);
+        var beforeClaim = BrowserAssignmentClassifier.Classify(
+            facts, new BrowserSessionRegistry(), requestedName: null, handle: null, seats: directory, maxCouchSeats: 7);
+        if (beforeClaim.Players.Any(player => player.PlayerId != "p:1"))
+            throw new Exception("Browser roster still showed unclaimed prewarmed instances as players or seats.");
+
+        var launchesBeforeClaim = launches;
+        var alicePort = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Alice", default);
+        if (alicePort != 13357 || manager.PrewarmedCount != 6 || manager.AnonymousPrewarmedCount != 6
+            || launches != launchesBeforeClaim || manager.NetIdForClaimedName("Alice") != 1002)
+            throw new Exception("Browser name join did not claim and bind an anonymous prewarmed instance.");
+        var afterClaim = BrowserAssignmentClassifier.Classify(
+            facts, new BrowserSessionRegistry(), requestedName: null, handle: null, seats: directory, maxCouchSeats: 7);
+        if (!afterClaim.Players.Any(player => player.PlayerId == "p:1002")
+            || afterClaim.Players.Count(player => player.PlayerId != "p:1") != 1)
+            throw new Exception("Claimed instance did not become visible while other placeholders stayed hidden.");
+        manager.StopAllInstances();
+    }
+
+    private static async Task ClaimsByNameDeduplicatesAndSharesConcurrentlyAsync()
+    {
+        var launches = 0;
+        using var manager = new HeadlessClientManager(_ => new Process(9600 + ++launches),
+            (_, _) => Task.FromResult(true), maxSeatsProbe: () => 7, registerProcessExit: false);
+        await manager.SetAnonymousPrewarmForTotalPlayersAsync(4); // 3 anonymous on slots 2, 3, 4
+        var aliceA = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Alice", default);
+        var launchesAfterAlice = launches;
+        var aliceB = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "  ALICE  ", default);
+        if (aliceA != aliceB || launches != launchesAfterAlice || manager.PrewarmedCount != 2)
+            throw new Exception("Duplicate same-name join consumed another anonymous prewarm.");
+
+        // Two different names concurrently while two anonymous instances remain: each gets its own distinct slot.
+        var bobTask = manager.EnsureHeadlessAsync(Guid.NewGuid(), "Bob", default);
+        var carolTask = manager.EnsureHeadlessAsync(Guid.NewGuid(), "Carol", default);
+        await Task.WhenAll(bobTask, carolTask);
+        if (bobTask.Result is null || carolTask.Result is null || bobTask.Result == carolTask.Result
+            || bobTask.Result == aliceA || launches != launchesAfterAlice || manager.PrewarmedCount != 0
+            || manager.AnonymousPrewarmedCount != 0)
+            throw new Exception("Concurrent distinct-name claims did not each take a separate anonymous instance.");
+
+        // Pool now exhausted: a new name spawns a fresh instance on a free slot without touching existing claims.
+        var danPort = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Dan", default);
+        if (danPort is null || danPort == aliceA || danPort == bobTask.Result || danPort == carolTask.Result
+            || launches != launchesAfterAlice + 1 || manager.PrewarmedCount != 0)
+            throw new Exception("Pool exhaustion failed to launch a clean new instance for a new name.");
+        manager.StopAllInstances();
+    }
+
+    private static async Task ShrinksOnlyUnclaimedAnonymousPrewarmsAsync()
+    {
+        var launches = 0;
+        var processes = new List<Process>();
+        using var manager = new HeadlessClientManager(_ =>
+        {
+            var process = new Process(9700 + ++launches);
+            processes.Add(process);
+            return process;
+        }, (_, _) => Task.FromResult(true), maxSeatsProbe: () => 7, registerProcessExit: false);
+        await manager.SetAnonymousPrewarmForTotalPlayersAsync(5); // 4 anonymous
+        await manager.EnsureHeadlessAsync(Guid.NewGuid(), "Keep", default); // claims one
+        if (!await manager.PrewarmNextSeatAsync(name: "Reserved")) throw new Exception("Named prewarm failed.");
+        var namedReserved = manager.DescribeLiveInstances().Single(instance => instance.Name == "Reserved");
+
+        var keepNetId = manager.NetIdForClaimedName("Keep");
+        var count = await manager.SetAnonymousPrewarmForTotalPlayersAsync(2); // wants 1 anonymous
+        if (count != 1 || manager.AnonymousPrewarmedCount != 1 || manager.PrewarmedCount != 2
+            || manager.CountLiveSeatProcesses() != 3 || keepNetId is null || manager.NetIdForClaimedName("Keep") != keepNetId
+            || manager.DescribeLiveInstances().Count(instance => instance.NetId == keepNetId || instance.NetId == namedReserved.NetId) != 2
+            || !manager.HasNameClaim("Keep") || !manager.HasNameClaim("Reserved"))
+            throw new Exception("Shrinking the total closed a claimed or named instance, or left wrong anonymous count.");
+        var exitedCount = processes.Count(process => process.HasExited);
+        if (exitedCount != 2) throw new Exception("Shrinking from 4 to 1 anonymous did not close exactly 3 - 1 extras.");
+
+        if (await manager.SetAnonymousPrewarmForTotalPlayersAsync(1) != 0
+            || manager.AnonymousPrewarmedCount != 0 || manager.PrewarmedCount != 1
+            || manager.CountLiveSeatProcesses() != 2 || !manager.HasNameClaim("Keep") || !manager.HasNameClaim("Reserved"))
+            throw new Exception("Setting total to 1 did not leave only claimed and named instances running.");
+        manager.StopAllInstances();
+    }
+
+    private static async Task ExhaustsPoolWithoutPlaceholderResidueAsync()
+    {
+        var launches = 0;
+        using var manager = new HeadlessClientManager(_ => new Process(9800 + ++launches),
+            (_, _) => Task.FromResult(true), registerProcessExit: false); // stock 3 couch slots (slots 2..4)
+        if (manager.MaxPrewarmTotalPlayers != 4) throw new Exception("Default stock cap should allow total 4.");
+        if (await manager.SetAnonymousPrewarmForTotalPlayersAsync(4) != 3 || launches != 3)
+            throw new Exception("Stock-cap prewarm N-1 failed.");
+
+        var pA = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "A", default);
+        var pB = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "B", default);
+        var pC = await manager.EnsureHeadlessAsync(Guid.NewGuid(), "C", default);
+        if (manager.PrewarmedCount != 0 || manager.AnonymousPrewarmedCount != 0
+            || pA is null || pB is null || pC is null || pA == pB || pB == pC || pA == pC)
+            throw new Exception("Three names did not drain the three anonymous prewarms cleanly.");
+
+        // Pool AND all capped slots are now occupied: a fourth new name is refused without a new launch or claim.
+        var fourth = Guid.NewGuid();
+        if (await manager.EnsureHeadlessAsync(fourth, "D", default) is not null
+            || launches != 3 || manager.HasNameClaim("D") || manager.CountLiveSeatProcesses() != 3)
+            throw new Exception("Full-slot pool exhaustion left a partial claim or launched beyond cap.");
+        if (manager.Release(fourth) is not null || manager.CountLiveSeatProcesses() != 3)
+            throw new Exception("Unbound failed join left a session-to-slot binding behind.");
+
+        // Existing claims still reuse their exact seats after pool exhaustion, with no extra launches.
+        if (await manager.EnsureHeadlessAsync(Guid.NewGuid(), "a", default) != pA || launches != 3)
+            throw new Exception("Existing claim did not survive pool exhaustion.");
+        manager.StopAllInstances();
     }
 
     private static async Task RenamesSelectedInstanceAsync()

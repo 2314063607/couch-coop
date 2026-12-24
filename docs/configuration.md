@@ -304,6 +304,18 @@ written to disk.
   assets instead of leaving one build's bytes cached under a URL the next build also asks for (asset answers are
   `Cache-Control: public, max-age=31536000, immutable`).
 
+### Browser persistent resource cache and idle predownload
+
+- Browsers keep versioned and content-addressed resources in an IndexedDB cache (`couchcoop-assets`, up to 5 GiB).
+  Resources fetched over `fetch` and cacheable images decoded through the browser image cache write back into it
+  during normal play and are served from it on later visits without re-downloading. Responses marked `no-store` or
+  `X-Spine-Degraded` are never stored, so a temporary degraded stand-in cannot be pinned as the real animation.
+- In addition to the manual predownload buttons on the join picker, a page-lifetime background task downloads
+  catalog items in small unpinned batches during network quiet windows. It pauses on offline, hidden tab, `saveData`
+  or 2G connections, and while a manual predownload is running, and resumes automatically when idle returns.
+- Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
+  qualifier is present; unqualified core URLs still require revalidation.
+
 Consumers must not infer a representation from a filename or add their own resource aliases.
 
 ### Prerendering Spine clips

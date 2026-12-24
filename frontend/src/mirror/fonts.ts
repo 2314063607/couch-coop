@@ -1,4 +1,5 @@
 import type { MirrorFont } from "@/mirror/sceneTree";
+import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 
 // Runtime @font-face registry for the live-tree MIRROR. The host serves game font binaries straight from
 // its `/res/` route (auto format → raw .ttf/.otf bytes), so we just inject one `@font-face` per unique
@@ -155,7 +156,17 @@ function ensureFontFaceImpl(
   const weightDecl = weight ? `font-weight:${weight};` : "";
   const styleDecl = style ? `font-style:${style};` : "";
   const cssRule = `@font-face{font-family:"${cssEscape(family)}";src:url("${url}");${weightDecl}${styleDecl}font-display:swap;}`;
-  styleEl.appendChild(document.createTextNode(cssRule));
+  const textNode = document.createTextNode(cssRule);
+  styleEl.appendChild(textNode);
+  if (assetKeyForUrl(url) !== null) {
+    // Synchronous injection keeps the family usable immediately and preserves diagnostic text; once the
+    // IndexedDB-backed fetch yields bytes, point the rule at the blob URL so font loads never hit the wire.
+    void resolveCachedImageBlobUrl(url).then((blobUrl) => {
+      if (blobUrl !== url && textNode.parentNode === styleEl && textNode.data.includes(url)) {
+        textNode.data = textNode.data.replace(`url("${url}")`, `url("${blobUrl}")`);
+      }
+    }, () => {});
+  }
   if (diagEnabled) diagnosticRegistrations.set(family, { family, url,
     weight: weight ?? null, style: style ?? null, cssRule,
     attempts: [{ url, weight: weight ?? null, style: style ?? null }], loads: [] });

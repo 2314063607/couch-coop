@@ -1,5 +1,6 @@
 import type { MirrorColor } from "@/mirror/sceneTree";
 import type { RgbTint } from "./svgDefsRegistry";
+import { setCachedImageSrc } from "@/custom/cachedImageBlob";
 export { intentFrameIndex } from "@/mirror/renderer/intentPolicy";
 
 // The three reconcile walk shapes (see doWalk): `full` = today's structural path (un-pruned visit of everything +
@@ -143,7 +144,7 @@ function encodeCanvasSnapshot(canvas: HTMLCanvasElement, ready: (url: string | n
         }
       };
       const probe = new Image();
-      probe.src = url;
+      setCachedImageSrc(probe, url);
       if (typeof probe.decode === "function") {
         probe.decode().then(
           () => settle(true),

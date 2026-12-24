@@ -51,7 +51,9 @@ public sealed partial class CouchCoopBrowserServer
             return;
         }
 
-        var headers = Custom.StaticCachePolicy.Headers(request.Path, file.Bytes);
+        var buildPinned = request.Path.StartsWith("/app/render-stream/", StringComparison.Ordinal)
+            && request.QueryValues.ContainsKey("build");
+        var headers = Custom.StaticCachePolicy.Headers(request.Path, file.Bytes, buildPinned);
         var compressible = Custom.StaticResponseCompression.ShouldCompress(request.Path, file.ContentType, file.Bytes.Length);
         if (compressible) headers["Vary"] = "Accept-Encoding";
         var gzip = compressible && Custom.StaticResponseCompression.AcceptsGzip(request.Header("Accept-Encoding"));

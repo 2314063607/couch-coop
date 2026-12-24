@@ -3,6 +3,8 @@
 // `ready` is still called and the normal element upload path proceeds.
 
 /** The decode step, isolated so vitest can stand in for it (mirrors `CanvasSnapshotSource` in mirrorRenderer). */
+import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
+
 export type StillDecoder = (url: string, ready: (ok: boolean) => void) => void;
 
 function decodeStillImpl(url: string, ready: (ok: boolean) => void): void {
@@ -31,32 +33,40 @@ function decodeStillImpl(url: string, ready: (ok: boolean) => void): void {
     probe.onerror = null;
     ready(ok);
   };
-  // `async` on the PROBE: this decode is off the critical path by construction (nothing is waiting to paint it).
-  // The live element is the one that gets `decoding = "sync"`, so its swap presents atomically.
-  probe.decoding = "async";
-  try {
-    probe.src = url;
-  } catch {
-    ready(true);
+  const run = (srcUrl: string): void => {
+    if (settled) return;
+    // `async` on the PROBE: this decode is off the critical path by construction (nothing is waiting to paint it).
+    // The live element is the one that gets `decoding = "sync"`, so its swap presents atomically.
+    probe.decoding = "async";
+    try {
+      probe.src = srcUrl;
+    } catch {
+      settle(true);
+      return;
+    }
+    try {
+      probe.decode().then(
+        () => settle(true),
+        () => {
+          // decode() rejects on a load failure (EncodingError) and in some engines on a detached/revoked blob.
+          // Fall back to the load state: `complete` means the fetch finished either way, otherwise wait for it.
+          if (probe.complete) {
+            settle(probe.naturalWidth > 0);
+            return;
+          }
+          probe.onload = () => settle(true);
+          probe.onerror = () => settle(false);
+        }
+      );
+    } catch {
+      settle(true); // a throwing decode() is not a reason to hold a frame back
+    }
+  };
+  if (assetKeyForUrl(url) === null) {
+    run(url);
     return;
   }
-  try {
-    probe.decode().then(
-      () => settle(true),
-      () => {
-        // decode() rejects on a load failure (EncodingError) and in some engines on a detached/revoked blob.
-        // Fall back to the load state: `complete` means the fetch finished either way, otherwise wait for it.
-        if (probe.complete) {
-          settle(probe.naturalWidth > 0);
-          return;
-        }
-        probe.onload = () => settle(true);
-        probe.onerror = () => settle(false);
-      }
-    );
-  } catch {
-    settle(true); // a throwing decode() is not a reason to hold a frame back
-  }
+  void resolveCachedImageBlobUrl(url).then(blobUrl => run(blobUrl), () => run(url));
 }
 
 let stillDecoder: StillDecoder = decodeStillImpl;

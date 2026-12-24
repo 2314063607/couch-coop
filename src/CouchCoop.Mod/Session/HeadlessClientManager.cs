@@ -427,7 +427,8 @@ public sealed partial class HeadlessClientManager : IDisposable
                     SlotToNetId(slot),
                     claimedName,
                     processLive,
-                    _detachedSlots.Contains(slot)));
+                    _detachedSlots.Contains(slot),
+                    UnclaimedPrewarmed: _prewarmed.ContainsKey(slot) && claimedName is null));
             }
 
             return seats;

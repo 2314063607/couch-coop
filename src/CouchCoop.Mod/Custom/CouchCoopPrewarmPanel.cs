@@ -15,11 +15,22 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     private const float InstanceRowHeight = 42f;
     private const float CloseButtonWidth = 36f;
 
-    private readonly Button _start = new() { Text = "预启动实例" };
+    private readonly Button _start = new()
+    {
+        Text = "准备实例",
+        TooltipText = "本次总人数（含主机）：自动准备 N-1 个匿名预启动实例；调小只清理多余的未认领匿名实例"
+    };
     private readonly Button _stop = new() { Text = "关闭实例", TooltipText = "查看运行中的实例，并逐个关闭游戏进程" };
     private readonly Label _error = new() { Visible = false, ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
     private readonly Label _status = new() { Visible = false, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, ClipText = true };
-    private readonly LineEdit _name = new() { PlaceholderText = "实例名称", TooltipText = "填写名称后，同名玩家可直接加入此实例；留空允许任意新名字加入", MaxLength = 64 };
+    private readonly LineEdit _name = new()
+    {
+        Text = "4",
+        PlaceholderText = "本次总人数（含主机）",
+        TooltipText = "本次总人数（含主机）",
+        MaxLength = 2,
+        Alignment = HorizontalAlignment.Center
+    };
     private readonly PopupPanel _instancePopup = new();
     private readonly VBoxContainer _instanceList = new();
     private readonly Label _instanceHeading = new();
@@ -64,6 +75,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _error.AddThemeColorOverride("font_color", new Color(1f, 0.79f, 0.35f, 1f));
         _name.AddThemeFontOverride("font", _status.GetThemeFont("font"));
         _name.AddThemeFontSizeOverride("font_size", 21);
+        _name.TextChanged += OnTotalTextChanged;
 
         BuildInstancePopup();
         _start.Pressed += Start;
@@ -122,10 +134,19 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
 
     private void Refresh() => Callable.From(Render).CallDeferred();
 
+    private void OnTotalTextChanged(string newText)
+    {
+        var digits = new string(newText.Where(char.IsAsciiDigit).Take(2).ToArray());
+        if (digits == newText) return;
+        var caret = _name.CaretColumn;
+        _name.Text = digits;
+        _name.CaretColumn = Math.Min(caret, digits.Length);
+    }
+
     private void Render()
     {
         var instances = _manager?.DescribeLiveInstances() ?? [];
-        _start.Disabled = _manager is null;
+        _start.Disabled = _manager is null || _pendingStarts > 0;
         _name.Editable = _manager is not null;
         _stop.Disabled = _manager is null || instances.Count == 0;
         _status.Visible = _manager is not null && _errorMessage is null;
@@ -136,9 +157,10 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         }
         else
         {
+            var anonymous = _manager.AnonymousPrewarmedCount;
             _status.Text = _pendingStarts > 0
-                ? $"正在启动 {_pendingStarts} 个 · 运行中 {instances.Count}"
-                : $"运行中实例 {instances.Count}";
+                ? $"正在准备 · 匿名预启动 {anonymous} · 共 {instances.Count}"
+                : $"匿名预启动 {anonymous} · 运行中 {instances.Count}";
             _status.TooltipText = _status.Text;
         }
         _error.Visible = _manager is not null && _errorMessage is not null;
@@ -277,18 +299,24 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     {
         if (_manager is null) return;
         var manager = _manager;
-        var requestedName = _name.Text;
+        var maxTotal = manager.MaxPrewarmTotalPlayers;
         _errorMessage = null;
+        if (!int.TryParse(_name.Text, out var totalPlayers) || totalPlayers < 1 || totalPlayers > maxTotal)
+        {
+            _errorMessage = $"本次总人数（含主机）请输入 1–{maxTotal} 的整数";
+            Render();
+            return;
+        }
         _pendingStarts++;
         Render();
         try
         {
-            var ok = await manager.PrewarmNextSeatAsync(name: requestedName);
-            Callable.From(() => CompleteStart(manager, ok, failed: false)).CallDeferred();
+            var ready = await manager.SetAnonymousPrewarmForTotalPlayersAsync(totalPlayers);
+            Callable.From(() => CompleteStart(manager, ready == totalPlayers - 1, failed: false)).CallDeferred();
         }
         catch (Exception error)
         {
-            CouchCoopLog.Stderr($"prewarm failed: {error}");
+            CouchCoopLog.Stderr($"prewarm reconcile failed: {error}");
             Callable.From(() => CompleteStart(manager, ok: false, failed: true)).CallDeferred();
         }
     }
@@ -300,7 +328,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         {
             if (failed) _errorMessage = "预启动失败";
             else if (ok) _errorMessage = null;
-            else _errorMessage = "无法预启动，请检查名称、大厅和空位";
+            else _errorMessage = "部分匿名实例未能启动，请检查大厅空位";
         }
         Render();
     }

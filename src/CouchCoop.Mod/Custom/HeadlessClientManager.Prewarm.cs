@@ -9,6 +9,104 @@ public sealed partial class HeadlessClientManager
     public int PrewarmedCount { get { lock (_lock) return _prewarmed.Count; } }
 
     /// <summary>
+    /// Unclaimed, nameless prewarmed instances currently available for a browser name to claim.
+    /// </summary>
+    public int AnonymousPrewarmedCount
+    {
+        get { lock (_lock) return CountAnonymousPrewarmedLocked(); }
+    }
+
+    /// <summary>
+    /// Highest supported total player count including the host, derived from the live lobby's couch-seat
+    /// capacity (MaxSlot) and never exceeding the reserved mirror-seat netId band.
+    /// </summary>
+    public int MaxPrewarmTotalPlayers
+    {
+        get
+        {
+            var maxSlot = MaxSlot;
+            var couchSlots = Math.Max(1, maxSlot - MinSlot + 1);
+            return Math.Min(SlotCeiling - MinSlot + 2, couchSlots + 1);
+        }
+    }
+
+    /// <summary>
+    /// Reconciles the anonymous unclaimed prewarm pool so a game with <paramref name="totalPlayers"/>
+    /// participants (host included) keeps N-1 nameless warm instances. Existing anonymous warm instances are
+    /// reused, only missing ones are launched, and only excess ANONYMOUS UNCLAIMED instances are stopped when
+    /// the target shrinks. Named prewarms, browser-claimed instances and cross-game persistent semantics are
+    /// never touched here. Returns the resulting anonymous unclaimed count.
+    /// </summary>
+    public async Task<int> SetAnonymousPrewarmForTotalPlayersAsync(
+        int totalPlayers, CancellationToken cancellationToken = default)
+    {
+        var maxTotal = Math.Max(1, MaxPrewarmTotalPlayers);
+        totalPlayers = Math.Clamp(totalPlayers, 1, maxTotal);
+        var desired = Math.Min(totalPlayers - 1, maxTotal - 1);
+        var freed = new List<ulong>();
+        int remaining;
+        lock (_lock)
+        {
+            if (_disposed || _hostExiting) return 0;
+            var anonymous = AnonymousPrewarmedSlotsLocked();
+            var excess = Math.Max(0, anonymous.Count - desired);
+            foreach (var slot in anonymous.OrderByDescending(slot => slot).Take(excess).ToArray())
+            {
+                var placeholder = _prewarmed.TryGetValue(slot, out var owner) ? owner : Guid.Empty;
+                var closed = !_processBySlot.ContainsKey(slot) || ShutdownSlotLocked(slot, graceful: false);
+                if (!closed) continue;
+                if (placeholder != Guid.Empty)
+                {
+                    _sessionToSlot.Remove(placeholder);
+                    _browserAttempts.Remove(placeholder);
+                }
+                _prewarmed.Remove(slot);
+                _detachedSlots.Remove(slot);
+                freed.Add(SlotToNetId(slot));
+            }
+            remaining = CountAnonymousPrewarmedLocked();
+        }
+        EvictStoppedPeers(freed);
+        PrewarmChanged?.Invoke();
+
+        var missing = Math.Max(0, desired - remaining);
+        if (missing > 0)
+        {
+            var starts = Enumerable.Range(0, missing).Select(async _ =>
+            {
+                try
+                {
+                    return await PrewarmNextSeatAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    CouchCoopLog.Stderr($"anonymous prewarm failed: {exception.GetType().Name}: {exception.Message}");
+                    return false;
+                }
+            });
+            await Task.WhenAll(starts).ConfigureAwait(false);
+        }
+        return AnonymousPrewarmedCount;
+    }
+
+    private List<int> AnonymousPrewarmedSlotsLocked()
+    {
+        var slots = new List<int>();
+        foreach (var (slot, _) in _prewarmed)
+        {
+            if (_processBySlot.ContainsKey(slot) && ClaimedNameForSlotLocked(slot) is null)
+                slots.Add(slot);
+        }
+        return slots;
+    }
+
+    private int CountAnonymousPrewarmedLocked() => AnonymousPrewarmedSlotsLocked().Count;
+
+    /// <summary>
     /// Snapshot of every live managed process for the host's instance menu. Uses the seat netId as the
     /// stable action identity, including instances outside the current lobby cap and instances retained between games.
     /// </summary>

@@ -64,7 +64,7 @@ public static class BrowserAssignmentClassifier
         // with the run's mirror mode, exactly as it did before the roster replaced the snapshot.
         if (roster?.Lobby is { } lobby)
         {
-            var players = LobbyPlayers(lobby, registry);
+            var players = WithoutUnclaimedPrewarms(LobbyPlayers(lobby, registry), seats, maxCouchSeats);
             var lobbyScreen = new BrowserScreenDto("lobby", screenType, screenTitle, mirrorMode);
             var assignment = handle is not null
                 ? registry.JoinHandle(handle, requestedName, players, lobbyScreen, hostInRun: false)
@@ -74,7 +74,7 @@ public static class BrowserAssignmentClassifier
 
         if (roster?.Run is { } run)
         {
-            var runPlayers = RunPlayers(run, registry);
+            var runPlayers = WithoutUnclaimedPrewarms(RunPlayers(run, registry), seats, maxCouchSeats);
             var runScreen = new BrowserScreenDto("run", screenType, screenTitle, mirrorMode);
             // Solo joins use the host's view when couch play allows it; they never create a seat.
             // Stream and input authorization remains the host-access policy's responsibility.
@@ -97,6 +97,16 @@ public static class BrowserAssignmentClassifier
     }
 
     // ---- seat stamping -----------------------------------------------------------------------------------------
+
+    private static IReadOnlyList<BrowserPlayerOption> WithoutUnclaimedPrewarms(
+        IReadOnlyList<BrowserPlayerOption> players, MirrorSeatDirectory? seats, int? maxCouchSeats)
+    {
+        var hidden = seats?.UnclaimedPrewarmedNetIds(maxCouchSeats);
+        if (hidden is null || hidden.Count == 0) return players;
+        return players
+            .Where(player => !MirrorSeatNetIds.TryParsePlayerId(player.PlayerId, out var netId) || !hidden.Contains(netId))
+            .ToArray();
+    }
 
     // Stamp the mirror-seat facts onto every roster option, AFTER the registry has merged its own bookkeeping in.
     // Doing it as a post-pass (rather than threading the fields through BrowserSessionRegistry) keeps the registry's

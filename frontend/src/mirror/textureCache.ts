@@ -9,6 +9,7 @@
 // The two style paths that need a natural size style provisionally, then register the current node against the URL.
 // When it resolves, MirrorView marks only those nodes dirty and schedules a normal coalesced render.
 import { ref } from "vue";
+import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 
 const warmed = new Set<string>();
 const sizes = new Map<string, { width: number; height: number }>();
@@ -68,7 +69,14 @@ export function warmImage(url: string): void {
   };
   img.addEventListener("load", onLoad);
   img.addEventListener("error", settle);
-  img.src = url;
+  if (assetKeyForUrl(url) === null) {
+    img.src = url;
+    return;
+  }
+  void resolveCachedImageBlobUrl(url).then(
+    blobUrl => { img.src = blobUrl; },
+    () => { img.src = url; }, // fall back to a native load when the cache/fetch layer is unavailable
+  );
 }
 
 // Record a measured natural size and publish the targeted id set for nodes that styled provisionally against it.

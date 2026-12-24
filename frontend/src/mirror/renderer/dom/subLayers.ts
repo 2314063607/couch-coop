@@ -25,6 +25,7 @@ import type { MirrorNode } from "@/mirror/sceneTree";
 import type { MirrorShaderBinding } from "@/mirror/shaderAttributes";
 import { px, pxCss } from "@/mirror/stageFit";
 import { naturalSize, warmImage } from "@/mirror/textureCache";
+import { applyCssPropertyWithBlobs, setCachedImageSrc } from "@/custom/cachedImageBlob";
 import {
   ATLAS_STICKY_CANVAS_REVERTS,
   atlasPlaceholderMechanism,
@@ -162,7 +163,7 @@ export function createDomSubLayers(ports: DomSubLayerPorts): DomSubLayers {
       img.className = "mirror-baked-still";
       img.decoding = "async";
       img.alt = "";
-      img.src = still.url;
+      setCachedImageSrc(img, still.url);
       record.bakedStillImg = img;
       record.bakedStillKey = null;
       el!.appendChild(img);
@@ -444,7 +445,7 @@ export function createDomSubLayers(ports: DomSubLayerPorts): DomSubLayers {
             box: { width: px(region.width), height: px(region.height) },
           });
           const div = record.atlasRegionDiv!;
-          div.style.backgroundImage = `url("${url}")`;
+          applyCssPropertyWithBlobs(div, "backgroundImage", `url("${url}")`);
           div.style.backgroundPosition = crop.backgroundPosition;
           div.style.backgroundSize = crop.backgroundSize;
         }

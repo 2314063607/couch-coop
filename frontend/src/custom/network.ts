@@ -109,7 +109,10 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
       request.signal.throwIfAborted();
       if (cached) {
         report({ saved: cached.bytes.byteLength, hits: 1 });
-        return new Response(cached.bytes, { headers: { "Content-Type": cached.type } });
+        return new Response(cached.bytes, {
+          status: 200,
+          headers: { "Content-Type": cached.type, "Content-Length": String(cached.bytes.byteLength) }
+        });
       }
     }
     if (!key) return originalFetch(request);
@@ -119,7 +122,11 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
       const controller = new AbortController();
       const entry: SharedRequest = { controller, waiters: 0, promise: Promise.resolve(new Response()) };
       entry.promise = Promise.resolve().then(() => fetchShared(request, controller)).then(response => {
-        if (response.status === 200) {
+        const cacheControl = response.headers.get("Cache-Control") ?? "";
+        const degraded = response.headers.get("X-Spine-Degraded");
+        // Honor no-store and never persist a degraded single-frame stand-in as a real asset.
+        if (response.status === 200 && !cacheControl.toLowerCase().includes("no-store") &&
+          !(degraded !== null && degraded !== "" && degraded !== "0")) {
           const copy = response.clone();
           void copy.arrayBuffer().then(bytes => writeAsset(key, {
             bytes, type: response.headers.get("Content-Type") ?? "application/octet-stream", used: Date.now()

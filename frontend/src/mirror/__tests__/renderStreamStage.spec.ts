@@ -2340,9 +2340,17 @@ describe("tunnel render-stream transport", () => {
     } finally { delete globalThis.__couchCoopTunnel; }
   });
 
-  it("leaves direct transport selection unchanged without a tunnel", async () => {
+  it("wraps direct carrier transport with the resource cache on a main-thread receiver without a tunnel", async () => {
     mountStage();
     await nextTick();
+    expect(clients[0]!.options.transport).toBeTypeOf("function");
+  });
+
+  it("leaves worker receiver options without a custom transport so the worker keeps its default carrier", async () => {
+    mirrorSettings.streamReceiverWorker = true;
+    mountStage({ createClient: createWorkerClient });
+    await flushPromises();
+    expect(clients[0]!.options).toHaveProperty("receiverThread", "worker");
     expect(clients[0]!.options.transport).toBeUndefined();
   });
 });

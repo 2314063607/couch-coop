@@ -19,7 +19,8 @@ vi.mock("./assetCache", () => ({
   requestCachePersistence: mocks.requestCachePersistence,
   clearAssetCache: mocks.clearAssetCache
 }));
-vi.mock("./precache", () => ({ loadCatalog: mocks.loadCatalog, precache: mocks.precache }));
+vi.mock("./precache", () => ({ loadCatalog: mocks.loadCatalog, precache: mocks.precache,
+  beginManualPrecache: () => {}, endManualPrecache: () => {} }));
 
 beforeEach(() => {
   vi.clearAllMocks();

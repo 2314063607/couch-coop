@@ -34,17 +34,23 @@ export function renderStreamCoreConfig(): RenderStreamCoreConfig {
   const base = import.meta.env.DEV
     ? new URL("/app/render-stream/", window.location.href)
     : new URL(/* @vite-ignore */ "./render-stream/", import.meta.url);
+  const versioned = (name: string): string => {
+    const url = new URL(name, base);
+    // `rs_core_tree` identifies every file of this core build, letting the server and HTTP cache treat them as immutable.
+    url.searchParams.set("build", coreStatus.expectedTree!);
+    return url.href;
+  };
   return {
     core: {
-      glueUrl: new URL("rs_gsw_wasm_client.js", base).href,
-      wasmUrl: new URL("rs_gsw_wasm_bg.wasm", base).href,
+      glueUrl: versioned("rs_gsw_wasm_client.js"),
+      wasmUrl: versioned("rs_gsw_wasm_bg.wasm"),
       // Served without an extension: a built frontend sits inside the mod's folder, where the game would read any
       // `*.json` as a mod manifest (vite-plugins/renderStreamClientAssets.ts).
-      buildUrl: new URL("core-build", base).href,
+      buildUrl: versioned("core-build"),
       expectedTree: coreStatus.expectedTree
     },
     ...(coreStatus.textureTranscoderAvailable
-      ? { textureTranscoder: { wasmUrl: new URL("basis_transcoder.wasm", base).href } }
+      ? { textureTranscoder: { wasmUrl: versioned("basis_transcoder.wasm"), workerUrl: versioned("basis-worker.js") } }
       : {}),
     problem: null
   };

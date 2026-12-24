@@ -24,6 +24,7 @@ import {
 } from "@/mirror/renderer/dom/atlasRuntime";
 import type { RenderRecord } from "@/mirror/renderer/dom/recordModel";
 import { intentFrameIndex } from "@/mirror/renderer/intentPolicy";
+import { setCachedImageSrc } from "@/custom/cachedImageBlob";
 
 export interface IntentTimelinePorts {
   now(): number;
@@ -312,7 +313,7 @@ export function createIntentTimeline(
     const key = `${stripUrl}|${geo.travelPx}|${geo.dispH}|${geo.count}|${geo.durationMs}`;
     if (record.intentImgKey !== key) {
       record.intentImgKey = key;
-      record.intentImg.src = stripUrl;
+      setCachedImageSrc(record.intentImg, stripUrl);
       armIntentSteps(record, record.intentImg, geo);
     }
     steppedIntents.add(record);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, type CachePersistenceState } from "./assetCache";
-import { loadCatalog, precache, type CacheRenderer } from "./precache";
+import { beginManualPrecache, endManualPrecache, loadCatalog, precache, type CacheRenderer } from "./precache";
 const status = ref("");
 const busy = ref(false);
 const stored = ref<number>();
@@ -19,6 +19,7 @@ const persistenceMessage = computed(() => persistence.value === "persistent"
       : "");
 async function download(renderer: CacheRenderer): Promise<void> {
   busy.value = true; stop = new AbortController();
+  beginManualPrecache();
   const label = renderer === "stream" ? "新渲染器" : "经典渲染器";
   // Start the persistence request directly from the click, before a catalog round trip can consume user activation.
   const requestingPersistence = requestCachePersistence();
@@ -41,7 +42,11 @@ async function download(renderer: CacheRenderer): Promise<void> {
       : error instanceof DOMException && error.name === "QuotaExceededError" ? "浏览器存储空间不足，缓存未完成；请腾出空间后重试"
         : error instanceof Error ? error.message : String(error);
   }
-  finally { stop = undefined; busy.value = false; stored.value = (await cacheStats().catch(() => ({ bytes: 0 }))).bytes; }
+  finally {
+    endManualPrecache();
+    stop = undefined; busy.value = false;
+    stored.value = (await cacheStats().catch(() => ({ bytes: 0 }))).bytes;
+  }
 }
 async function clearCache(): Promise<void> {
   if (clearing.value || busy.value) return;

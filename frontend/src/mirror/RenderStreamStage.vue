@@ -24,6 +24,8 @@ import { trafficChannel } from "@/custom/channel";
 // (streamInput.ts: Scenewire's pointer capture behind couch's adapter); and the keyboard and gamepad
 // (keyPadInput.ts: the same package's captures behind couch's adapter), on the same socket.
 import { createTunnelRenderStreamTransport } from "@/tunnel/renderStreamTransport";
+import { withRenderStreamResourceCache } from "@/custom/renderStreamResourceCache";
+import { carrierTransport } from "../../../../godot-scenewire/packages/render-stream-client/src/transport";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 
 import {
@@ -531,8 +533,13 @@ function connectClient(canvas: HTMLCanvasElement, epoch: number, createWorker?: 
       ...lowLatencyQaOptions(),
       carrier: mirrorSettings.renderStreamCarrier,
       fetchInWorker: false,
+      // Worker receivers reject a custom `transport` (worker-client.ts), so only main-thread receivers take
+      // the IndexedDB-cached carrier; tunnel transports and recorder sessions stay on their own paths.
       transport: globalThis.__couchCoopTunnel
-        ? createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel) : undefined,
+        ? createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel)
+        : !recorder && !createWorker
+          ? withRenderStreamResourceCache(carrierTransport(mirrorSettings.renderStreamCarrier, { fetchInWorker: false }))
+          : undefined,
       onPresentation: (size, sessionId) => {
         if (epoch !== clientEpoch || stopped) return;
         displayedPresentation.value = size;

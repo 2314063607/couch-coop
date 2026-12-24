@@ -11,11 +11,14 @@ namespace CouchCoop.Mod.Session;
 /// <param name="ClaimedName">The display name currently holding this slot's reconnect claim, or null when unclaimed.</param>
 /// <param name="ProcessLive">Whether a headless process for this slot exists AND has not exited.</param>
 /// <param name="Detached">Whether the slot is kept alive mid-run after its browser went away (see MarkDetached).</param>
+/// <param name="UnclaimedPrewarmed">True while this slot is a nameless, unclaimed prewarmed placeholder; such
+/// placeholders already hold an ENet lobby peer, but must not be offered to browsers as selectable players.</param>
 public readonly record struct MirrorSeatDescription(
     ulong NetId,
     string? ClaimedName,
     bool ProcessLive,
-    bool Detached);
+    bool Detached,
+    bool UnclaimedPrewarmed = false);
 
 /// <summary>The status the clients render for one seat: the wire discriminator plus its human-readable reason.</summary>
 public readonly record struct MirrorSeatStatus(string Status, string? Reason)
@@ -345,6 +348,23 @@ public sealed class MirrorSeatDirectory
 
     private static readonly IReadOnlyDictionary<ulong, MirrorSeatStatus> EmptyStatuses =
         new Dictionary<ulong, MirrorSeatStatus>();
+
+    /// <summary>
+    /// NetIds of currently running, nameless and unclaimed prewarmed placeholders. The browser roster projection
+    /// omits these so warm spare processes never appear as extra players or claimable seats; once a browser claims
+    /// one by name, the manager clears its placeholder flag and binds its name, making it visible normally.
+    /// </summary>
+    public IReadOnlySet<ulong> UnclaimedPrewarmedNetIds(int? maxCouchSeats = null)
+    {
+        var seats = SafeDescribeSeats(maxCouchSeats);
+        if (seats.Count == 0) return new HashSet<ulong>();
+        var hidden = new HashSet<ulong>();
+        foreach (var seat in seats)
+        {
+            if (seat.UnclaimedPrewarmed) hidden.Add(seat.NetId);
+        }
+        return hidden;
+    }
 
     /// <summary>
     /// The <c>joinRejection</c> code for a join that targets <paramref name="targetNetId"/>, or null when the join

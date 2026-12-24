@@ -64,6 +64,13 @@ describe("persistent resource keys", () => {
     expect(astc).not.toBe(bulk);
     expect(pngAstc).not.toBe(png);
   });
+  it("canonicalizes query order and recognizes build-qualified core resources", () => {
+    expect(cache.assetKey(new URL("http://host/spines/a.tscn?anim=idle&b=v1")))
+      .toBe(cache.assetKey(new URL("http://host/spines/a.tscn?b=v1&anim=idle")));
+    expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")))
+      .toBe(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")));
+    expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm"))).toBeNull();
+  });
   it("continues when storage is unavailable", async () => {
     vi.resetModules();
     vi.stubGlobal("indexedDB", undefined);

@@ -95,6 +95,20 @@ internal sealed class HostNetworkMonitor
         }
     }
 
+    // Application ping-probe timeout share, not TCP/IP packet loss. Pure projection for headless tests.
+    internal static IReadOnlyList<string> FormatPlayerLines(IEnumerable<Row> rows) => rows
+        .Where(row => row.Connected)
+        .GroupBy(row => row.Name, StringComparer.Ordinal)
+        .Select(group => group.OrderBy(row => row.AgeMs).First())
+        .OrderBy(row => row.Name, StringComparer.Ordinal)
+        .Select(row =>
+        {
+            var rtt = row.Rtt is { } ms ? $"{ms:F0} ms" : "--";
+            var loss = row.Samples > 0 ? row.Missed * 100.0 / row.Samples : 0;
+            return $"{row.Name}   {rtt}   {loss:F0}%";
+        })
+        .ToArray();
+
     private static bool Counter(JsonElement source, string name, out long value)
     {
         value = 0;

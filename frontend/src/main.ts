@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import { installTraffic } from "./custom/traffic";
+import { installAutoPrecache } from "./custom/autoPrecache";
 import { godotSceneBaseCss } from "@godot-scene-web/html";
 
 import App from "./App.vue";
@@ -15,6 +16,7 @@ import "./styles.css";
 // Page lifetime, not component lifetime: a touch in the lobby remains the last press modality when the mirror
 // later mounts. Installing before Vue means no application press can be missed.
 installTraffic();
+installAutoPrecache();
 installPagePressModality(window);
 
 // godot-scene-web's base stylesheet (frame/stage sizing + centering, node positioning,

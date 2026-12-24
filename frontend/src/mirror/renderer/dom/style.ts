@@ -3,6 +3,11 @@ import { nodeStyle, type RenderItem } from "@/mirror/nodeStyles";
 import { isHitTestExcluded } from "@/mirror/renderer/interactionPolicy";
 import type { MirrorNode } from "@/mirror/sceneTree";
 import type { MirrorShaderBinding } from "@/mirror/shaderAttributes";
+import {
+  pendingCssAssetUrls,
+  resolveCachedImageBlobUrl,
+  rewriteCssUrlsWithBlobs,
+} from "@/custom/cachedImageBlob";
 import type { WalkCtx } from "./recordModel";
 
 // --- low-level DOM helpers --------------------------------------------------------------------------------
@@ -31,18 +36,39 @@ function removeStyleProp(el: HTMLElement, key: string): void {
 // box AND wipes any view-scale/tip scale composed onto that element by a post-walk pass, so the passes must re-run.
 // (It catches every cause of a transform change — streamed transform, box origin, clip re-basing, atlas fit — not
 // just the ones a per-node field compare enumerates.)
+const cssImageRefreshTokens = new WeakMap<HTMLElement, Map<string, object>>();
+
+function scheduleCssImageRefresh(el: HTMLElement, key: string, value: string, cache: Map<string, string>): void {
+  const missing = pendingCssAssetUrls(value);
+  if (missing.length === 0) return;
+  const token = {};
+  let byKey = cssImageRefreshTokens.get(el);
+  if (!byKey) { byKey = new Map(); cssImageRefreshTokens.set(el, byKey); }
+  byKey.set(key, token);
+  void Promise.all(missing.map(url => resolveCachedImageBlobUrl(url).catch(() => null))).then(() => {
+    if (byKey.get(key) !== token || cache.get(key) !== value) return;
+    setStyleProp(el, key, rewriteCssUrlsWithBlobs(value));
+  });
+}
+
 function applyStyleMap(el: HTMLElement, next: Record<string, string>, cache: Map<string, string>): boolean {
   let wroteTransform = false;
   let nextKeys = 0;
   for (const key in next) {
     nextKeys++;
     const value = next[key];
+    const isImageCss = key === "backgroundImage" || key === "borderImageSource";
     if (cache.get(key) !== value) {
-      setStyleProp(el, key, value);
+      setStyleProp(el, key, isImageCss ? rewriteCssUrlsWithBlobs(value) : value);
       cache.set(key, value);
       if (key === "transform") {
         wroteTransform = true;
       }
+    }
+    if (isImageCss) {
+      // `cache` stores the logical value so unchanged walks skip DOM writes; once pending URLs have blobs,
+      // update just this CSS property (never re-run applyStyleMap, which could touch transform).
+      scheduleCssImageRefresh(el, key, value, cache);
     }
   }
   // The removal scan needs a SNAPSHOT of the keys (it deletes while iterating) — a fresh array per styled element
