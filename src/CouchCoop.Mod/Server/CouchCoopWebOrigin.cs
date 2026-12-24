@@ -30,8 +30,8 @@ public static class CouchCoopWebOrigin
     /// <summary>Set to <c>0</c> to disable the WebSocket origin check entirely. See <see cref="IsAllowedWebSocketOrigin"/>.</summary>
     public const string OriginCheckEnvironmentVariable = "COUCHCOOP_WS_ORIGIN_CHECK";
 
-    /// <summary>Where the published bootstrap lives.</summary>
-    public const string DefaultOrigin = "https://sts2-couch.pages.dev";
+    /// <summary>Default public PWA origin the Website QR and WebSocket origin allow-list point to.</summary>
+    public const string DefaultOrigin = "https://sts2.flandretiamat.dpdns.org";
 
     /// <summary>
     /// The configured public origin, normalised to a bare scheme+host+port with no trailing slash.

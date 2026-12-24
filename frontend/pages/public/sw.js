@@ -48,7 +48,7 @@
  * registration), a `couchcoop-sw-reset` message, or bumping CACHE_VERSION.
  */
 
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const SHELL_CACHE = `couchcoop-boot-shell-${CACHE_VERSION}`;
 const HOST_CACHE = `couchcoop-host-assets-${CACHE_VERSION}`;
 const CACHE_PREFIX = "couchcoop-";

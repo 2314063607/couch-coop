@@ -14,10 +14,11 @@
 #   npx wrangler pages project create sts2-couch --production-branch main
 #   bash scripts/deploy-pages.sh
 #
-# The project name has to match the origin baked into the mod's QR (CouchCoopWebOrigin.DefaultOrigin,
-# currently https://sts2-couch.pages.dev). If you deploy somewhere else, point the mod at it with
-# COUCHCOOP_WEB_ORIGIN rather than editing the default — that is exactly what the env var is for, and it
-# is how the tunnel rehearsal below works with no rebuild.
+# The default origin baked into the mod's QR (CouchCoopWebOrigin.DefaultOrigin) is
+# https://sts2.flandretiamat.dpdns.org. Attach that custom domain to your Cloudflare Pages project (or upload
+# frontend/pages-dist/ to whatever static HTTPS server terminates that domain). If you deploy somewhere else,
+# point the mod at it with COUCHCOOP_WEB_ORIGIN rather than editing the default — that is exactly what the env
+# var is for, and it is how the tunnel rehearsal below works with no rebuild.
 #
 # REHEARSING WITHOUT DEPLOYING AT ALL:
 #   cd frontend && npm run build:pages && npm run preview:pages &

@@ -60,10 +60,19 @@ internal static class WebOriginTests
     private static void ResolveFallsBackToTheShippedDefault()
     {
         var previous = Environment.GetEnvironmentVariable(CouchCoopWebOrigin.EnvironmentVariable);
+        var previousCheck = Environment.GetEnvironmentVariable(CouchCoopWebOrigin.OriginCheckEnvironmentVariable);
         try
         {
             Environment.SetEnvironmentVariable(CouchCoopWebOrigin.EnvironmentVariable, null);
+            Environment.SetEnvironmentVariable(CouchCoopWebOrigin.OriginCheckEnvironmentVariable, "1");
             Expect(CouchCoopWebOrigin.Resolve() == CouchCoopWebOrigin.DefaultOrigin, "unset falls back");
+            Expect(CouchCoopWebOrigin.Resolve() == "https://sts2.flandretiamat.dpdns.org", "default PWA origin is the configured domain");
+            Expect(CouchCoopWebOrigin.BuildJoinUrl(CouchCoopWebOrigin.Resolve(), "192.168.1.5:13337")
+                == "https://sts2.flandretiamat.dpdns.org/?h=192.168.1.5:13337", "default join URL uses the new PWA domain");
+            Expect(CouchCoopWebOrigin.IsAllowedWebSocketOrigin("https://sts2.flandretiamat.dpdns.org/", "192.168.1.5:13337"),
+                "new default origin is allowed by the WebSocket origin check");
+            Expect(!CouchCoopWebOrigin.IsAllowedWebSocketOrigin("https://sts2-couch.pages.dev", "192.168.1.5:13337"),
+                "the previous default public origin is no longer implicitly trusted");
 
             Environment.SetEnvironmentVariable(CouchCoopWebOrigin.EnvironmentVariable, "https://tunnel.example/");
             Expect(CouchCoopWebOrigin.Resolve() == "https://tunnel.example", "the override wins, normalised");
@@ -76,6 +85,7 @@ internal static class WebOriginTests
         finally
         {
             Environment.SetEnvironmentVariable(CouchCoopWebOrigin.EnvironmentVariable, previous);
+            Environment.SetEnvironmentVariable(CouchCoopWebOrigin.OriginCheckEnvironmentVariable, previousCheck);
         }
     }
 

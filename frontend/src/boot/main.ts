@@ -13,6 +13,7 @@ import {
 } from "@/boot/bootstrap";
 import { bootWebsite, canTunnel } from "@/boot/websiteBoot";
 import { bootLocale, bootText } from "@/boot/localize";
+import { mountInstallGuide } from "@/pwa/installGuide";
 
 const locale = bootLocale();
 document.documentElement.lang = locale;
@@ -24,6 +25,13 @@ const detail = document.getElementById("detail")!;
 const connect = document.getElementById("connect") as HTMLButtonElement;
 const manual = document.getElementById("manual") as HTMLFormElement;
 const manualInput = document.getElementById("manual-host") as HTMLInputElement;
+const installGuideContainer = document.getElementById("pwa-install-guide");
+
+// Pure-DOM install guide inside #boot; stays visible for as long as the player stays on the boot page,
+// and is explicitly disposed (removing window listeners) right before #boot is removed on success.
+const installGuide = installGuideContainer
+  ? mountInstallGuide(installGuideContainer, { mode: "flow", locale })
+  : null;
 
 // Static shell copy is present before this module runs for recovery, then immediately replaced so a public-origin
 // zh-Hans visit never briefly exposes English controls while waiting for the first permission decision.
@@ -92,6 +100,7 @@ async function boot(explicitHost?: string): Promise<void> {
       manual.hidden = false;
       return;
     }
+    installGuide?.dispose();
     boot_.remove();
   } catch {
     showConnectButton(t("boot.tryAgain"), t("boot.loadFailed"));

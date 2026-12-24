@@ -1,6 +1,6 @@
 # Local Network Access and mixed content: what browsers allow
 
-The "Website" QR option serves a tiny bootstrap page from a public HTTPS origin (`sts2-couch.pages.dev`) and loads
+The "Website" QR option serves a tiny bootstrap page from a public HTTPS origin (`sts2.flandretiamat.dpdns.org`) and loads
 the rest of the client from the host over a WebRTC tunnel or direct HTTP. The direct path depends on browser
 rules about an HTTPS page talking to `http://<private IP>:<port>`. This note describes both paths.
 
@@ -10,6 +10,15 @@ The hostname HTTPS method (the `local-ip.co` secure origin, `SecureOriginProvide
 for a **private** address. Routers with DNS-rebinding protection, and some DNS servers, refuse — the same class of
 environment failure that makes the `.local` mDNS row unreliable. The Website mode takes DNS out of the path: a normal
 public origin with a normal certificate, and the host addressed by its literal IPv4 address.
+
+The default public origin (`CouchCoopWebOrigin.DefaultOrigin`) is `https://sts2.flandretiamat.dpdns.org` (normalised to
+the bare origin `https://sts2.flandretiamat.dpdns.org` for `?h=` QR links and the WebSocket Origin allow-list). Point
+that HTTPS origin at `frontend/pages-dist/` (built by `vite build --config vite.pages.config.ts`) to host the static
+PWA bootstrap there, or reverse-proxy it to the mod's browser server. Both the bootstrap screen (`#boot`) and the
+mounted app shell show a dismissible PWA install guide with one-tap `beforeinstallprompt` installation when available
+and platform-specific manual steps (iOS Safari Add to Home Screen, Android/desktop browser menu, in-app browser
+open-in-system-browser guidance) when native installation is unavailable. `COUCHCOOP_WEB_ORIGIN` still overrides the
+default origin without a rebuild.
 
 ## WebRTC tunnel
 
