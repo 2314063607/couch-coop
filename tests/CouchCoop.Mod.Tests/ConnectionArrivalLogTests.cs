@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
 using CouchCoop.Mod.Connections;
@@ -20,6 +21,7 @@ internal static class ConnectionArrivalLogTests
         AnEmptyRingSaysWhichSilenceItIs();
         NoPlayerNameReachesTheRing();
         await ShellResponsesAreUniqueAndUncacheableAsync();
+        await StaticResponsesKeepTheirCachePolicyAsync();
         await ShellWithoutHeadIsServedUnmodifiedAsync();
         await WebSocketArrivalsCarryTheirVisitAsync();
     }
@@ -203,11 +205,11 @@ internal static class ConnectionArrivalLogTests
         Assert(firstVisit != secondVisit, "two shell responses get different visit ids");
         Assert(ConnectionArrivalLog.NormalizeVisitId(firstVisit) == firstVisit, "the served id is in the minted shape");
 
-        // The hashed bundle is byte-identical for every device: it must not be rewritten, and its caching is
-        // left exactly as it was.
+        // An unversioned bundle stays byte-identical, but must be revalidated before a cached copy is reused.
         var bundle = await client.GetAsync("/app/main.js");
         Assert(await bundle.Content.ReadAsStringAsync() == "export const bundle = 1;\n", "a non-HTML file is served unmodified");
-        Assert(CacheControl(bundle) is null, "the shell's no-store does not leak onto other static files");
+        Assert(HasCachePolicy(bundle, "public, max-age=0, must-revalidate"),
+            "an unversioned static file requires revalidation rather than inheriting the shell's no-store");
 
         var named = await client.GetAsync("/?name=Alex");
         Assert(named.StatusCode == HttpStatusCode.OK, "a join URL with a name still serves the shell");
@@ -235,6 +237,49 @@ internal static class ConnectionArrivalLogTests
                 "an arrival reaches the diagnostic log");
             Assert(lines.All(line => !line.Contains("Alex", StringComparison.OrdinalIgnoreCase)), "and never carries a player name");
         }
+    }
+
+    private static async Task StaticResponsesKeepTheirCachePolicyAsync()
+    {
+        const string content = "export const bundle = 1;\n";
+        using var root = new TempSpaRoot("<html><head></head><body></body></html>");
+        root.Write("app/main.js", content);
+        root.Write("app/main-Abcd1234.js", content);
+        var arrivals = new ConnectionArrivalLog(log: _ => { });
+        await using var server = NewServer(root, arrivals);
+        using var client = NewClient(await server.StartAsync());
+
+        foreach (var (path, policy) in new[]
+                 {
+                     ("/app/main.js", "public, max-age=0, must-revalidate"),
+                     ("/app/main-Abcd1234.js", "public, max-age=31536000, immutable"),
+                 })
+        {
+            using var response = await client.GetAsync(path);
+            Assert(response.StatusCode == HttpStatusCode.OK && await response.Content.ReadAsStringAsync() == content,
+                "static responses preserve the original bytes");
+            Assert(HasCachePolicy(response, policy), $"the static response uses its cache policy: {path}");
+            var etag = response.Headers.ETag;
+            Assert(etag is not null, "a static response supplies an ETag for revalidation");
+
+            using var matching = new HttpRequestMessage(HttpMethod.Get, path);
+            matching.Headers.IfNoneMatch.Add(etag!);
+            using var unchanged = await client.SendAsync(matching);
+            Assert(unchanged.StatusCode == HttpStatusCode.NotModified,
+                "a matching ETag reuses the cached static file");
+            Assert((await unchanged.Content.ReadAsByteArrayAsync()).Length == 0,
+                "a 304 response does not resend the static file");
+            Assert(HasCachePolicy(unchanged, policy) && Equals(unchanged.Headers.ETag, etag),
+                "a 304 response retains its cache policy and validator");
+
+            using var stale = new HttpRequestMessage(HttpMethod.Get, path);
+            stale.Headers.TryAddWithoutValidation("If-None-Match", "\"old-content\"");
+            using var refreshed = await client.SendAsync(stale);
+            Assert(refreshed.StatusCode == HttpStatusCode.OK && await refreshed.Content.ReadAsStringAsync() == content,
+                "a stale ETag receives the current static file");
+        }
+
+        Assert(arrivals.Snapshot().Count == 0, "static cache requests never create shell visits");
     }
 
     private static async Task ShellWithoutHeadIsServedUnmodifiedAsync()
@@ -290,6 +335,10 @@ internal static class ConnectionArrivalLogTests
 
     private static string? CacheControl(HttpResponseMessage response)
         => response.Headers.TryGetValues("Cache-Control", out var values) ? string.Join(", ", values) : null;
+
+    // HttpClient normalises directive order; compare the policy rather than its serialised spelling.
+    private static bool HasCachePolicy(HttpResponseMessage response, string expected)
+        => Equals(response.Headers.CacheControl, CacheControlHeaderValue.Parse(expected));
 
     private static string? ReadVisit(string html)
     {
