@@ -193,8 +193,23 @@ if (args is ["input-coalescer", ..])
 if (args is ["asset-single-flight", ..])
 {
     await AssetSingleFlightTests.RunAsync();
+    await SingleFlightTasksTests.RunAsync();
     HeadlessAssetExtractionGuardTests.Run();
     Console.WriteLine("asset single-flight: ok");
+    return;
+}
+
+if (args is ["browser-json-utf8", ..])
+{
+    BrowserJsonUtf8Tests.Run();
+    Console.WriteLine("browser json utf8: ok");
+    return;
+}
+
+if (args is ["scene-observer", ..])
+{
+    CouchCoopSceneObserverTests.Run();
+    Console.WriteLine("scene observer: ok");
     return;
 }
 

@@ -110,7 +110,7 @@ public sealed class CouchCoopStaticBackgroundProvider(
     // In-flight extractions only — an entry is removed once its task settles (the memory/disk caches are the
     // durable stores). Keyed by the canonical bg:// cache key, so concurrent requests for the same variant
     // coalesce onto ONE main-thread render.
-    private static readonly ConcurrentDictionary<string, Lazy<Task<CouchCoopStaticBackgroundResult>>> InFlight = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, TaskCompletionSource<CouchCoopStaticBackgroundResult>> InFlight = new(StringComparer.Ordinal);
 
     // Small bounded memory cache: the ~4 most recent variants (the current room's variant + the previous room's,
     // with headroom for a digest-less fallback fetch alongside). Each entry is a 1-3MB encoded image, so this is <=~12MB of
@@ -351,19 +351,11 @@ public sealed class CouchCoopStaticBackgroundProvider(
         // Single-flight: the per-request cancellation token is intentionally NOT threaded into the shared
         // extraction — one caller cancelling must not abort the render others are awaiting. The extraction
         // is bounded by the bridge itself. (Same contract as CouchCoopSpineClipProvider.GetClipAsync.)
-        var lazy = InFlight.GetOrAdd(
+        return await SingleFlightTasks.RunAsync(
+            InFlight,
             cacheKey,
-            key => new Lazy<Task<CouchCoopStaticBackgroundResult>>(
-                () => ExtractAsync(family, id, layersDigest, layerScenePaths, eventFrame, key),
-                LazyThreadSafetyMode.ExecutionAndPublication));
-        try
-        {
-            return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            InFlight.TryRemove(cacheKey, out _);
-        }
+            () => ExtractAsync(family, id, layersDigest, layerScenePaths, eventFrame, cacheKey),
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<CouchCoopStaticBackgroundResult> ExtractAsync(

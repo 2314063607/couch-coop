@@ -9,7 +9,7 @@ namespace CouchCoop.Mod.Server;
 public sealed partial class CouchCoopWebSocketConnection
 {
     private Task SendEnvelopeAsync(BrowserEnvelope envelope)
-        => SendBytesAsync([], CancellationToken.None, sessionEnvelope: WithRenderStream(envelope));
+        => SendBytesAsync([], CancellationToken.None, sessionEnvelope: envelope);
 
     // Admitted self-view pages get renderer state; only negotiated, requesting pages get credentials.
     private BrowserEnvelope WithRenderStream(BrowserEnvelope envelope)
@@ -63,7 +63,7 @@ public sealed partial class CouchCoopWebSocketConnection
     }
 
     private Task SendResultAsync(BrowserActionResultEnvelope envelope)
-        => SendBytesAsync(Encoding.UTF8.GetBytes(BrowserJson.Serialize(envelope)));
+        => SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(envelope));
 
     private Task SendBytesAsync(byte[] bytes)
         => SendBytesAsync(bytes, CancellationToken.None);
@@ -97,15 +97,17 @@ public sealed partial class CouchCoopWebSocketConnection
                 var access = new BrowserHostAccess(state.Allowed, state.Reason, state.Generation, state.SceneResetGeneration);
                 sentSession = sessionEnvelope is not null ? WithRenderStream(sessionEnvelope) with { HostAccess = access } : null;
                 bytes = sentSession is not null
-                    ? Encoding.UTF8.GetBytes(BrowserJson.Serialize(sentSession))
-                    : Encoding.UTF8.GetBytes(BrowserJson.Serialize(new BrowserHostAccessEnvelope("host-access", access)));
+                    ? BrowserJson.SerializeToUtf8Bytes(sentSession)
+                    : BrowserJson.SerializeToUtf8Bytes(new BrowserHostAccessEnvelope("host-access", access));
             }
             if (socket.State == WebSocketState.Open)
             {
                 const int fragmentBytes = 64 * 1024;
+                // One linked deadline per message, re-armed before each fragment, instead of a fresh CTS and timer
+                // per 64 KiB slice. Per-fragment timeout and caller cancellation semantics are unchanged.
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 if (bytes.Length == 0)
                 {
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     deadline.CancelAfter(HttpResponseWriter.NetworkWriteTimeout);
                     var flags = WebSocketCompression.FlagsForFrame(isFirstFragment: true, isEndOfMessage: true, byteCount: 0);
                     await socket.SendAsync(bytes, WebSocketMessageType.Text, flags, deadline.Token).ConfigureAwait(false);
@@ -119,7 +121,6 @@ public sealed partial class CouchCoopWebSocketConnection
                             isFirstFragment: offset == 0,
                             isEndOfMessage: offset + count == bytes.Length,
                             byteCount: count);
-                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         deadline.CancelAfter(HttpResponseWriter.NetworkWriteTimeout);
                         await socket.SendAsync(bytes.AsMemory(offset, count), WebSocketMessageType.Text, flags, deadline.Token).ConfigureAwait(false);
                     }

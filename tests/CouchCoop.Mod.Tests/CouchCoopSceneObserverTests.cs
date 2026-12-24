@@ -27,6 +27,7 @@ internal static class CouchCoopSceneObserverTests
         LineGeometryIsStickyAcrossTheVolatileMerge();
         CardPreviewWrapReplacesTheWholeBlock();
         ToVolatileGatesLineGeometryOnLineDirty();
+        ResolveUpsertsReusesVolatileProjectionUntilSourceChanges();
         KeyframeOrderNamesOnlyNodesTheKeyframeCarries();
         KeyframeOrderKeepsTheRetainedSequence();
         NonLocalDeltaIsRejectedWithDiagnostic();
@@ -63,6 +64,41 @@ internal static class CouchCoopSceneObserverTests
         Assert(observer.BuildKeyframe() is null, "a non-local upstream delta does not poison retained state");
         Assert(error.ToString().Contains("rejected scene delta without local transforms", StringComparison.Ordinal),
             "a rejected upstream transform contract is diagnosed");
+    }
+
+    private static void ResolveUpsertsReusesVolatileProjectionUntilSourceChanges()
+    {
+        var runtime = (CouchCoopRuntimeHost)RuntimeHelpers.GetUninitializedObject(typeof(CouchCoopRuntimeHost));
+        using var observer = new CouchCoopSceneObserver(runtime);
+        var onDelta = typeof(CouchCoopSceneObserver).GetMethod("OnDelta", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Push(bool full, RuntimeSceneNodeDelta[] upserts, string[]? removed = null) =>
+            onDelta.Invoke(observer, [new RuntimeSceneDelta(full, "run", "screen:run:live", upserts, removed ?? [], ["p"])
+                with { TransformSpace = "local" }]);
+
+        Push(true, [Node("p") with { Opacity = 0.5, IntentFrames = IntentFrames("idle") }]);
+        PendingUpsertRequest clean = new("p", NeedsStatic: false, IntentDirty: false, LineDirty: false);
+        PendingUpsertRequest dirty = new("p", NeedsStatic: false, IntentDirty: true, LineDirty: false);
+        var first = observer.ResolveUpserts([clean]);
+        var second = observer.ResolveUpserts([clean, clean]);
+        Assert(first.Count == 1 && ReferenceEquals(first[0], second[0]),
+            "clean volatile projection is shared across repeated resolves");
+        Assert(second.Count == 2 && ReferenceEquals(second[0], second[1]),
+            "duplicate requests in one batch share one projection instance");
+        Assert(first[0].Name is null && first[0].IntentFrames is null, "clean projection omits static and clean intent fields");
+
+        var dirtyProjection = observer.ResolveUpserts([dirty]);
+        var dirtyAgain = observer.ResolveUpserts([dirty]);
+        Assert(!ReferenceEquals(dirtyProjection[0], first[0]) && dirtyProjection[0].IntentFrames is not null,
+            "dirty flags still select their own IntentFrames projection");
+        Assert(ReferenceEquals(dirtyProjection[0], dirtyAgain[0]), "dirty projection is also cached by flags");
+
+        Push(false, [Node("p") with { Name = null, Opacity = 0.25 }]);
+        var afterUpdate = observer.ResolveUpserts([clean]);
+        Assert(!ReferenceEquals(afterUpdate[0], first[0]) && NearlyEqual(afterUpdate[0].Opacity, 0.25),
+            "a merged node replaces the source reference and invalidates the old projection");
+
+        Push(false, [], ["p"]);
+        Assert(observer.ResolveUpserts([clean]).Count == 0, "removed node is not served from projection cache");
     }
 
     // KEYFRAME SELF-CONSISTENCY. The producer's order array used to include nodes it had never emitted (a

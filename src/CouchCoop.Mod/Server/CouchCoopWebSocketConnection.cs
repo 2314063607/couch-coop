@@ -799,13 +799,13 @@ public sealed partial class CouchCoopWebSocketConnection
     }
 
     private Task SendPongAsync(double t0, bool? mainThread = null)
-        => SendBytesAsync(Encoding.UTF8.GetBytes(BrowserJson.Serialize(
-            new BrowserPongEnvelope("pong", t0, mainThread, SeatLatProbe.Enabled ? SeatLatProbe.MonoUs() : null))));
+        => SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(
+            new BrowserPongEnvelope("pong", t0, mainThread, SeatLatProbe.Enabled ? SeatLatProbe.MonoUs() : null)));
 
     // One join-progress frame, serialized exactly like the pong above (BrowserJson: web camelCase, nulls omitted)
     // and pushed through the same send gate, so it interleaves safely with the join's own reply.
     private Task SendJoinProgressAsync(BrowserJoinProgressEnvelope progress)
-        => SendBytesAsync(Encoding.UTF8.GetBytes(BrowserJson.Serialize(progress)));
+        => SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(progress));
 
     // SeatNoticeHub's delivery callback. Called on the seat monitor's 250 ms loop, which must not block on a
     // socket and whose own exception handler tears the seat down — so this returns immediately and the send it
@@ -828,10 +828,10 @@ public sealed partial class CouchCoopWebSocketConnection
     {
         try
         {
-            await SendBytesAsync(Encoding.UTF8.GetBytes(BrowserJson.Serialize(new BrowserSeatNoticeEnvelope(
+            await SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(new BrowserSeatNoticeEnvelope(
                 "seat-notice",
                 notice?.Cause ?? BrowserSeatNoticeCauses.None,
-                notice?.Detail)))).ConfigureAwait(false);
+                notice?.Detail))).ConfigureAwait(false);
         }
         catch
         {
@@ -899,10 +899,10 @@ public sealed partial class CouchCoopWebSocketConnection
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(2));
-            await SendBytesAsync(Encoding.UTF8.GetBytes(BrowserJson.Serialize(new BrowserServerReloadEnvelope(
+            await SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(new BrowserServerReloadEnvelope(
                 "server-reload",
                 "server-reload",
-                reason))), deadline.Token).ConfigureAwait(false);
+                reason)), deadline.Token).ConfigureAwait(false);
             await socket.CloseAsync(WebSocketCloseStatus.EndpointUnavailable, reason, deadline.Token).ConfigureAwait(false);
         }
         catch

@@ -155,7 +155,7 @@ internal sealed class HandTargetSnapshots<THolder>(Action<Action, Action> schedu
             if (_pending.Count != 0) Schedule();
             recipients = viewers.Where(viewer => changed || !viewer.SnapshotSent).ToArray();
             if (recipients.Length == 0) return;
-            bytes = Encoding.UTF8.GetBytes(BrowserJson.Serialize(new BrowserHandTargetsEnvelope(_holders.Values.ToArray())));
+            bytes = BrowserJson.SerializeToUtf8Bytes(new BrowserHandTargetsEnvelope(_holders.Values.ToArray()));
             foreach (var viewer in recipients) viewer.SnapshotSent = true;
         }
 

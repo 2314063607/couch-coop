@@ -137,11 +137,11 @@ internal static class HttpResponseWriter
         CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, string>? headers = null)
     {
-        var body = Encoding.UTF8.GetBytes(BrowserJson.Serialize(new BrowserErrorEnvelope(
+        var body = BrowserJson.SerializeToUtf8Bytes(new BrowserErrorEnvelope(
             "error",
             "http",
             code,
-            message)));
+            message));
 
         return WriteBytesAsync(
             stream,
@@ -170,7 +170,7 @@ internal static class HttpResponseWriter
         object body,
         CancellationToken cancellationToken = default)
     {
-        var bytes = Encoding.UTF8.GetBytes(BrowserJson.Serialize(body));
+        var bytes = BrowserJson.SerializeToUtf8Bytes(body);
         return WriteBytesAsync(
             stream,
             (int)statusCode,

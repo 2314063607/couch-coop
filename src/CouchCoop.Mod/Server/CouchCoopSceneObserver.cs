@@ -18,6 +18,7 @@ public sealed class CouchCoopSceneObserver(CouchCoopRuntimeHost runtimeHost) : I
     private readonly CouchCoopRuntimeHost _runtimeHost = runtimeHost ?? throw new ArgumentNullException(nameof(runtimeHost));
     private readonly object _gate = new();
     private readonly Dictionary<string, RuntimeSceneNodeDelta> _nodes = [];
+    private readonly Dictionary<string, ProjectedVolatile> _projectedNodes = new(StringComparer.Ordinal);
     private List<string> _orderedIds = [];
     private string _screenType = "unknown";
     private string _screenInstanceId = "screen:unknown:live";
@@ -73,12 +74,14 @@ public sealed class CouchCoopSceneObserver(CouchCoopRuntimeHost runtimeHost) : I
         if (delta.Full)
         {
             _nodes.Clear();
+            _projectedNodes.Clear();
             _orderedIds = [];
         }
 
         foreach (var removedId in delta.RemovedIds)
         {
             _nodes.Remove(removedId);
+            _projectedNodes.Remove(removedId);
         }
 
         foreach (var upsert in delta.Upserts)
@@ -254,10 +257,26 @@ public sealed class CouchCoopSceneObserver(CouchCoopRuntimeHost runtimeHost) : I
             var nodes = new List<RuntimeSceneNodeDelta>(requests.Count);
             foreach (var request in requests)
             {
-                if (_nodes.TryGetValue(request.Id, out var node))
+                if (!_nodes.TryGetValue(request.Id, out var node))
                 {
-                    nodes.Add(request.NeedsStatic ? node : ToVolatile(node, request.IntentDirty, request.LineDirty));
+                    continue;
                 }
+
+                if (request.NeedsStatic)
+                {
+                    nodes.Add(node);
+                    continue;
+                }
+
+                // RuntimeSceneNodeDelta is immutable and _nodes replaces the record reference on every update,
+                // so ReferenceEquals is an exact version check. One projection per (source, dirty flags) serves
+                // every viewer instead of cloning two ~80-field records per node per connection per drain.
+                if (!_projectedNodes.TryGetValue(request.Id, out var entry) || !ReferenceEquals(entry.Source, node))
+                {
+                    _projectedNodes[request.Id] = entry = new ProjectedVolatile(node);
+                }
+                var slot = (request.IntentDirty ? 1 : 0) | (request.LineDirty ? 2 : 0);
+                nodes.Add(entry.Slots[slot] ??= ToVolatile(node, request.IntentDirty, request.LineDirty));
             }
 
             return nodes;
@@ -408,8 +427,15 @@ public sealed class CouchCoopSceneObserver(CouchCoopRuntimeHost runtimeHost) : I
         {
             subscription = _subscription;
             _subscription = null;
+            _projectedNodes.Clear();
         }
 
         subscription?.Dispose();
+    }
+
+    private sealed class ProjectedVolatile(RuntimeSceneNodeDelta source)
+    {
+        public readonly RuntimeSceneNodeDelta Source = source;
+        public readonly RuntimeSceneNodeDelta?[] Slots = new RuntimeSceneNodeDelta?[4];
     }
 }

@@ -86,7 +86,7 @@ public sealed class CouchCoopSpineClipProvider(
     // In-flight extractions only — an entry is removed once its task settles, so the map holds at most one
     // Lazy per concurrently-requested key (the disk cache is the durable store). Keyed by the canonical
     // spine:// key minted by the route, so two requests for the same clip coalesce.
-    private static readonly ConcurrentDictionary<string, Lazy<Task<CouchCoopSpineClipResult>>> InFlight = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, TaskCompletionSource<CouchCoopSpineClipResult>> InFlight = new(StringComparer.Ordinal);
 
     // Selector order (spine wire contract, FIXED): node → anim → skin → mat → skel → policy → retry. Each
     // optional selector is appended only when present. `skin`
@@ -214,19 +214,8 @@ public sealed class CouchCoopSpineClipProvider(
         // Single-flight: the per-request cancellation token is intentionally NOT threaded into the shared
         // extraction — one caller cancelling must not abort the render others are awaiting. The extraction
         // is bounded by the bridge itself.
-        var lazy = InFlight.GetOrAdd(
-            spineKey,
-            key => new Lazy<Task<CouchCoopSpineClipResult>>(
-                () => ExtractAsync(key),
-                LazyThreadSafetyMode.ExecutionAndPublication));
-        try
-        {
-            return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            InFlight.TryRemove(spineKey, out _);
-        }
+        return await SingleFlightTasks.RunAsync(InFlight, spineKey, () => ExtractAsync(spineKey), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>

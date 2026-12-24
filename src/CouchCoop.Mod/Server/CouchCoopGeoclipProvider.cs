@@ -129,7 +129,7 @@ public sealed class CouchCoopGeoclipProvider(
     // In-flight bakes only — an entry is removed once its task settles, so the map holds at most one Lazy per
     // concurrently-requested key (the store is the durable half). Keyed by the GEOCLIP key, so a geoclip request
     // never coalesces with the raster clip request for the same identity.
-    private static readonly ConcurrentDictionary<string, Lazy<Task<CouchCoopGeoclipResult>>> InFlight = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, TaskCompletionSource<CouchCoopGeoclipResult>> InFlight = new(StringComparer.Ordinal);
 
     /// <summary>The store this provider writes through to — the route reads from the same instance.</summary>
     public CouchCoopGeoclipStore Store => _store;
@@ -169,19 +169,8 @@ public sealed class CouchCoopGeoclipProvider(
         }
 
         var geoclipKey = CouchCoopGeoclipStore.BuildGeoclipKey(request.SpineKey);
-        var lazy = InFlight.GetOrAdd(
-            geoclipKey,
-            _ => new Lazy<Task<CouchCoopGeoclipResult>>(
-                () => BakeAsync(request),
-                LazyThreadSafetyMode.ExecutionAndPublication));
-        try
-        {
-            return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            InFlight.TryRemove(geoclipKey, out _);
-        }
+        return await SingleFlightTasks.RunAsync(InFlight, geoclipKey, () => BakeAsync(request), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task<CouchCoopGeoclipResult> BakeAsync(CouchCoopGeoclipRequest request)

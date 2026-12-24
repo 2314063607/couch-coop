@@ -159,12 +159,21 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 - 普通（非 streaming）无头 mirror 座位的纹理像素驱逐在 VRAM 压缩格式之外加入 `Rgba8`（仍只限磁盘 `.ctex` 支撑的
   `CompressedTexture2D`，运行时 `ImageTexture` 不动）；可在启动前用 `COUCHCOOP_HEADLESS_RGBA_EVICT=off` 关闭。
 - 场景增量合并器对上游每次新建的顺序数组直接持只读引用，不再按每个连接复制一份完整顺序数组。
+- 场景合并器复用 volatile 投影：源节点 record 引用未变时直接共享 `ToVolatile` 投影结果，不再为每个观看连接、
+  每次发送把每个节点克隆两份大 record（节点更新/删除/Full 时自动失效清理）。
+- WebSocket 多片消息共用一个超时 `CancellationTokenSource`（逐分片重置 120s 超时）；session 的 `WithRenderStream`
+  只计算一次；JSON 热路径（输入结果、pong、进度、HTTP JSON 响应等）直接 `SerializeToUtf8Bytes`，省去中间 UTF-16 字符串。
+- 视觉冻结器的 4 个状态账本在已有 1 秒重扫中只清除**已销毁实例**的条目（不碰树外暂存节点），避免长开累积死 id；
+  Spine 动画、静态背景、Geoclip 的共享烘焙改为按 `TaskCompletionSource` single-flight，单个等待者取消不再拆掉共享任务。
 
 代表提交：`9eccdbdb`（音频）及本轮 `perf(memory)` 提交。
 源码入口：[mirrorSettings.ts](frontend/src/mirror/mirrorSettings.ts)、
 [AudioService.cs](src/CouchCoop.Mod/Audio/AudioService.cs)、
 [HeadlessTextureImageEvictor.cs](src/CouchCoop.Mod/Session/HeadlessTextureImageEvictor.cs)、
-[SceneDeltaCoalescer.cs](src/CouchCoop.Mod/Server/SceneDeltaCoalescer.cs)。
+[SceneDeltaCoalescer.cs](src/CouchCoop.Mod/Server/SceneDeltaCoalescer.cs)、
+[CouchCoopSceneObserver.cs](src/CouchCoop.Mod/Server/CouchCoopSceneObserver.cs)、
+[SingleFlightTasks.cs](src/CouchCoop.Mod/Server/SingleFlightTasks.cs)、
+[FrozenNodeStates.cs](src/CouchCoop.Mod/Session/FrozenNodeStates.cs)。
 
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。

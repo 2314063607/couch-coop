@@ -13,6 +13,7 @@ internal static class HeadlessSuspenderEnableTests
         _assertions = 0;
         EveryProcessModeRoundTrips();
         EveryCallbackFlagPairRoundTrips();
+        PruneDeadKeepsLiveEntriesAndTheirBaseline();
         RescansKeepTheOriginalState();
         EnableDisableEnableRepopulatesTheBookkeeping();
         EnableDecisionsPreserveTheConfiguration();
@@ -22,7 +23,24 @@ internal static class HeadlessSuspenderEnableTests
         DeathDelayCapHonorsEnabledAndPreservesTaskIdentity();
         AssetLoadTrackingHonorsEnabledAndInstallMode();
         ParticleRestartObservationHonorsEnabled();
-        Console.WriteLine($"suspender enable: 11 tests, {_assertions} assertions passed");
+        Console.WriteLine($"suspender enable: 12 tests, {_assertions} assertions passed");
+    }
+
+    private static void PruneDeadKeepsLiveEntriesAndTheirBaseline()
+    {
+        var states = new FrozenNodeStates<Node.ProcessModeEnum>();
+        states.Remember(1, Node.ProcessModeEnum.Disabled);
+        states.Remember(2, Node.ProcessModeEnum.Always);
+        states.Remember(3, Node.ProcessModeEnum.Pausable);
+        var alive = new HashSet<ulong> { 1, 3 };
+        Assert(states.PruneDead(alive.Contains) == 1, "PruneDead removes only entries reported dead");
+        Assert(states.Count == 2 && states.Contains(1) && states.Contains(3) && !states.Contains(2),
+            "PruneDead leaves live entries and their remembered mode intact");
+        Assert(states.PruneDead(alive.Contains) == 0, "PruneDead is idempotent");
+        var restored = new Dictionary<ulong, Node.ProcessModeEnum>();
+        states.Restore((id, mode) => restored[id] = mode);
+        Assert(restored[1] == Node.ProcessModeEnum.Disabled && restored[3] == Node.ProcessModeEnum.Pausable,
+            "surviving entries still restore their original state");
     }
 
     private static void EveryProcessModeRoundTrips()

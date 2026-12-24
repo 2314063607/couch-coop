@@ -289,6 +289,17 @@ public static partial class CouchCoopHeadlessVisualSuspender
         }
     }
 
+    // Drops ledger entries Unfreeze itself could never restore (freed instances). Nodes merely outside the tree
+    // remain untouched so a reparent keeps its first-write-wins original ProcessMode. Main thread only, 1s cadence.
+    private static void PruneDestroyedFrozenStates()
+    {
+        static bool Alive(ulong id) => GodotObject.InstanceFromId(id) is Node node && GodotObject.IsInstanceValid(node);
+        EngineState.DecorativeFrozenIds.PruneDead(Alive);
+        EngineState.DecorativeProcessFrozenIds.PruneDead(Alive);
+        EngineState.ParticleFrozenIds.PruneDead(Alive);
+        EngineState.SpineFrozenIds.PruneDead(Alive);
+    }
+
     // Runs viewer-gated rescans, pending particle completions, and headless idle FPS checks on the main thread.
     private static void Tick(Node root)
     {
@@ -312,6 +323,7 @@ public static partial class CouchCoopHeadlessVisualSuspender
             if (_freezeDecor) FreezeDecorativeAnimators(root);
             if (_freezeParticles) FreezeAllParticles(root);
             if (_freezeSpine) FreezeAllSpine(root);
+            PruneDestroyedFrozenStates();
         }
 
         // Deliver owed particle completions each tick so they can finish between freeze scans.
