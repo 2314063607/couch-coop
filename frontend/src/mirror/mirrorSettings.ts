@@ -1040,7 +1040,9 @@ export function createMirrorSettings(
     // the order: the URL param is read either way, which is what keeps the support escape hatch working there.
     reproRecorder: urlOffFlag(params, "repro") ?? (reproUiEnabled ? (saved.reproRecorder ?? false) : false),
     latencyOverlay: saved.latencyOverlay ?? false,
-    audio: saved.audio ?? false,
+    // Session-only opt-in: a stale saved `audio: true` must not silently start the host's private FMOD
+    // renderers again after a reload or in the next game. The viewer can still turn Audio on in this page.
+    audio: false,
     // A saved refresh rate is this viewer's preference and outranks the host's reported baseline — MirrorApp skips
     // its session seed when one exists, so the on-connect push carries the saved value to the game.
     refreshRate: saved.refreshRate ?? DEFAULT_REFRESH_RATE,

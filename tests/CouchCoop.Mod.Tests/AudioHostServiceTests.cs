@@ -19,6 +19,7 @@ internal static class AudioHostServiceTests
     {
         KeyAndWaveValidation();
         CacheBoundsAndQuotaFallback();
+        await CacheReleasedWhenAudioDemandEnds();
         await RouteHeadersAndRefusals();
         await AudioOffHasNoRoutes();
         await HostAudioEventLaneFollowsAccess();
@@ -67,6 +68,21 @@ internal static class AudioHostServiceTests
                 throw new Exception("Audio cache LRU bound failed");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task CacheReleasedWhenAudioDemandEnds()
+    {
+        using var service = new AudioService("unused", () => new FakeBackend(),
+            versionRoot: null, banksetOverride: new string('a', 32));
+        string key = "event:/sfx/card_draw", keyId = SoundKey.Id(key);
+        using var first = service.Subscribe();
+        _ = await service.GetTakeAsync(keyId, key);
+        if (service.Cached(keyId) is null) throw new Exception("Rendered take was not cached while audio is active");
+        using var second = service.Subscribe();
+        first.Dispose();
+        if (service.Cached(keyId) is null) throw new Exception("Live audio subscriber lost cached take");
+        second.Dispose();
+        if (service.Cached(keyId) is not null) throw new Exception("Last audio unsubscribe retained memory WAV cache");
     }
 
     private static async Task DeadlineOrderingAndBounds()

@@ -302,10 +302,11 @@ describe("createMirrorSettings — the quality row", () => {
 });
 
 describe("createMirrorSettings — URL overrides", () => {
-  it("keeps seat audio opt-in saved and ignores audio URL parameters", () => {
+  it("starts seat audio off on every page load and ignores audio URL parameters", () => {
     expect(build(quality(), "?audio=on", fakeStorage()).audio).toBe(false);
     const storage = fakeStorage({ audio: true });
-    expect(build(quality(), "?audio=off", storage).audio).toBe(true);
+    expect(build(quality(), "", storage).audio).toBe(false);
+    expect(build(quality(), "?audio=off", storage).audio).toBe(false);
     persistMirrorSetting("audio", false, storage);
     expect(readStoredMirrorSettings(storage).audio).toBe(false);
   });
@@ -519,7 +520,6 @@ describe("createMirrorSettings — persistence layering", () => {
       backstopOcclusion: false,
       staticBgEnabled: false,
       latencyOverlay: true,
-      audio: true,
       refreshRate: 40,
       tweenReplay: false
     });
@@ -534,7 +534,7 @@ describe("createMirrorSettings — persistence layering", () => {
     expect(s.backstopOcclusion).toBe(false);
     expect(s.staticBgEnabled).toBe(false);
     expect(s.latencyOverlay).toBe(true);
-    expect(s.audio).toBe(true);
+    expect(s.audio).toBe(false);
     expect(s.refreshRate).toBe(40);
     expect(s.tweenReplay).toBe(false);
   });

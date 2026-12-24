@@ -317,6 +317,8 @@ public sealed class AudioService : IDisposable
         if (streamClosing is not null) AudioDiagnostics.Emit("stream-worker-stop");
         if (closing is not null) foreach (var worker in closing) worker.Dispose();
         if (closing is not null) AudioDiagnostics.Emit($"take-workers-stop count={closing.Length}");
+        // In-memory WAV takes are retained only while audio demand exists; disk takes remain available on re-enable.
+        if (closing is not null) cache.Clear();
         if (removed) ZeroClientGuard.ClientClosed();
     }
 
@@ -334,6 +336,7 @@ public sealed class AudioService : IDisposable
         }
         streamClosing?.Dispose();
         if (closing is not null) foreach (var worker in closing) worker.Dispose();
+        cache.Clear();
         for (int i = 0; i < closeDemand; i++) ZeroClientGuard.ClientClosed();
     }
 

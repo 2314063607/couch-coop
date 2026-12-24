@@ -51,10 +51,13 @@ public sealed class TakeRenderer : IDisposable
         IFmodRenderBackend? backend = null;
         try
         {
-            backend = backendFactory();
             foreach (Job job in queue.GetConsumingEnumerable())
             {
                 if (disposed) { job.Completion.TrySetCanceled(); continue; }
+                // Opening the audio lane alone must not spin up a private FMOD system and load every bank's
+                // sample data. Allocate the backend only when an uncached render actually runs; a factory
+                // failure escapes to the outer fatal latch, as before.
+                backend ??= backendFactory();
                 try
                 {
                     if (AudioDiagnostics.Enabled)

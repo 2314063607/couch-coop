@@ -10,7 +10,22 @@ internal static class AudioNativeLayerTests
     {
         PckDirectoryIsBoundedAndHashed();
         VersionGateRetriesOnlyHeaderMismatch();
+        IdleRendererDoesNotCreateBackend();
         ColdRequestsShareOneRender();
+    }
+
+    private static void IdleRendererDoesNotCreateBackend()
+    {
+        int created = 0;
+        using (var idle = new TakeRenderer(() =>
+        {
+            Interlocked.Increment(ref created);
+            return new FakeBackend();
+        }))
+        {
+            Thread.Sleep(100);
+        }
+        Assert(created == 0);
     }
 
     private static void PckDirectoryIsBoundedAndHashed()

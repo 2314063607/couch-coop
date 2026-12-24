@@ -66,6 +66,16 @@ internal sealed class TakeCache
         catch (UnauthorizedAccessException) { }
     }
 
+    internal void Clear()
+    {
+        lock (gate)
+        {
+            entries.Clear();
+            order.Clear();
+            bytes = 0;
+        }
+    }
+
     internal IReadOnlyList<string> ReadyIds(string bankset)
     {
         if (!ValidId(bankset)) return [];
