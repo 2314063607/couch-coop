@@ -14,6 +14,7 @@ internal static class SceneDeltaCoalescerTests
         RemoveThenUpsertYieldsUpsert();
         FullKeyframeSupersedesPending();
         OrderedIdsCarryThrough();
+        FoldSharesProducerOrderSnapshot();
         NothingResolvableTakesNull();
         TakeClearsPending();
         StaticThenVolatileFoldKeepsNeedsStatic();
@@ -154,6 +155,24 @@ internal static class SceneDeltaCoalescerTests
         var taken = c.Take(Keyframe, Resolve, BuildIndexes)!;
         Assert(taken.Delta.OrderedIds is not null && taken.Delta.OrderedIds.SequenceEqual(["a", "b"]), "structural orderedIds carry through");
         Assert(taken.OrderPatch is null, "first structural send is the full array, no patch");
+    }
+
+    private static void FoldSharesProducerOrderSnapshot()
+    {
+        var c = new SceneDeltaCoalescer();
+        c.Fold(Delta(upserts: [Node("a")], ordered: ["R", "a"]));
+        _ = c.Take(Keyframe, Resolve, BuildIndexes);
+
+        string[] next = ["R", "g0", "x0", "y0"];
+        bool sawSameReference = false;
+        c.Fold(Delta(ordered: ["R", "a"]));
+        c.Fold(Delta(upserts: [Node("x0")], ordered: next));
+        _ = c.Take(Keyframe, Resolve, (oldOrder, newOrder) =>
+        {
+            sawSameReference = ReferenceEquals(newOrder, next);
+            return BuildIndexes(oldOrder, newOrder);
+        });
+        Assert(sawSameReference, "fold passes the latest producer order snapshot without copying it");
     }
 
     private static void NothingResolvableTakesNull()

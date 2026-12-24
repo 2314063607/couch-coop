@@ -40,10 +40,9 @@ namespace CouchCoop.Mod.Session;
 /// counter, so ids are enormous and sparse — and every Resource is RefCounted, so every texture id has bit 63
 /// set. Walking ids upward from 1 finds nothing.</para></para>
 ///
-/// <para><b>Scope, deliberately narrow for now.</b> Only VRAM-compressed formats are evicted
-/// (<see cref="EvictableFormats"/>) — the ones the host proves are dead weight. The much larger RGBA8 tier
-/// (~332MB, mostly 512x512 sprite art) is left alone until this has a clean live run behind it; widening is a
-/// one-line change to that set. <see cref="ImageTexture"/> is NEVER evicted regardless of format: the dummy
+/// <para><b>Scope.</b> VRAM-compressed formats plus uncompressed RGBA8 pixels are evicted from
+/// disk-backed <c>.ctex</c> textures. Set <c>COUCHCOOP_HEADLESS_RGBA_EVICT=off</c> (or 0/false) before launch to
+/// keep the RGBA8 tier. <see cref="ImageTexture"/> is NEVER evicted regardless of format: the dummy
 /// renderer's <c>texture_2d_update</c> is a no-op, so a runtime texture the game later re-uploads could not be
 /// restored, whereas a <c>CompressedTexture2D</c> is backed by a <c>.ctex</c> on disk.</para>
 ///
@@ -57,6 +56,10 @@ namespace CouchCoop.Mod.Session;
 public static class HeadlessTextureImageEvictor
 {
     public const string NodeName = "CouchCoopHeadlessTextureEvictor";
+    public const string RgbaEnvironmentVariable = "COUCHCOOP_HEADLESS_RGBA_EVICT";
+
+    private static readonly bool EvictRgba =
+        IsRgbaEvictionEnabled(System.Environment.GetEnvironmentVariable(RgbaEnvironmentVariable));
 
     /// <summary>How often a slice runs. Slow on purpose — this is a background reclaim, not a hot path.</summary>
     private const double IntervalSeconds = 2.0;
@@ -113,6 +116,21 @@ public static class HeadlessTextureImageEvictor
         Image.Format.Astc8X8Hdr,
     ];
 
+    private static readonly HashSet<Image.Format> RgbaEvictableFormats =
+    [
+        Image.Format.Rgba8,
+    ];
+
+    internal static bool IsRgbaEvictionEnabled(string? value)
+    {
+        var normalized = value?.Trim();
+        return !(normalized?.Equals("off", StringComparison.OrdinalIgnoreCase) == true
+            || normalized is "0" or "false");
+    }
+
+    internal static bool ShouldEvictFormat(Image.Format format, bool rgbaEnabled)
+        => EvictableFormats.Contains(format) || (rgbaEnabled && RgbaEvictableFormats.Contains(format));
+
     private static readonly object Gate = new();
     private static bool _started;
 
@@ -168,6 +186,7 @@ public static class HeadlessTextureImageEvictor
         timer.Timeout += Tick;
         root.AddChild(timer);
         CouchCoopLog.Info($"[texevict] headless texture image evictor ready (interval={IntervalSeconds:0.#}s)");
+        CouchCoopLog.Info($"[texevict] rgba8 tier {(EvictRgba ? "enabled" : "disabled")} (override with {RgbaEnvironmentVariable}=off)");
     }
 
     // Runs on the game main thread (Timer.Timeout).
@@ -307,7 +326,7 @@ public static class HeadlessTextureImageEvictor
                 return 0;
             }
 
-            if (!EvictableFormats.Contains(format))
+            if (!ShouldEvictFormat(format, EvictRgba))
             {
                 return 0;
             }

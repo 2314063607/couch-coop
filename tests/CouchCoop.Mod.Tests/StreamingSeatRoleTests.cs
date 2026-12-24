@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CouchCoop.Mod.Diagnostics;
 using CouchCoop.Mod.Session;
+using Godot;
 
 // A capture seat keeps the windowless suspender in standby and leaves texture release to the capture.
 // Pure decisions plus real ProcessStartInfo environments and source pins; no engine is loaded.
@@ -16,6 +17,7 @@ internal static class StreamingSeatRoleTests
         CaptureRefusalTests.Run();
         OnlyExactlyOneRequestsTheRole();
         UnflaggedInstallsBothSaversAsBefore();
+        RgbaEvictionPolicyIsScopedAndSwitchable();
         FlaggedKeepsTheVisualSuspender();
         UnflaggedLoadsNothing();
         UnflaggedIgnoresANamedExtension();
@@ -52,6 +54,19 @@ internal static class StreamingSeatRoleTests
                 StreamingSeatRole.InstallsVisualSuspender(streamingSeat: false, windowless) == windowless,
                 $"unflagged suspender follows windowless ({windowless})");
         }
+    }
+
+    internal static void RgbaEvictionPolicyIsScopedAndSwitchable()
+    {
+        foreach (var value in new string?[] { null, "", "on", "true", "yes" })
+            Assert(HeadlessTextureImageEvictor.IsRgbaEvictionEnabled(value), $"'{value}' keeps RGBA eviction on");
+        foreach (var value in new string?[] { "off", "OFF", "0", " false ", "Off" })
+            Assert(!HeadlessTextureImageEvictor.IsRgbaEvictionEnabled(value), $"'{value}' disables RGBA eviction");
+
+        Assert(HeadlessTextureImageEvictor.ShouldEvictFormat(Image.Format.Dxt5, false), "VRAM formats stay evictable");
+        Assert(HeadlessTextureImageEvictor.ShouldEvictFormat(Image.Format.Rgba8, true), "RGBA8 evictable with RGBA on");
+        Assert(!HeadlessTextureImageEvictor.ShouldEvictFormat(Image.Format.Rgba8, false), "RGBA8 kept with RGBA off");
+        Assert(!HeadlessTextureImageEvictor.ShouldEvictFormat(Image.Format.Rgb8, true), "unlisted formats stay kept");
     }
 
     private static void FlaggedKeepsTheVisualSuspender()

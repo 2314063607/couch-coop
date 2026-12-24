@@ -648,6 +648,9 @@ players never need them, and each is off (or at its default) when unset.
   animations are not frozen, are unaffected. Only a positive number takes effect. Default: 10.
 - `COUCHCOOP_PRERENDER_BACKGROUNDS=1` fills the static background cache in the background at startup, the same as
   passing `--prerender-backgrounds` on the game's command line. Default: off.
+- `COUCHCOOP_HEADLESS_RGBA_EVICT=off` keeps uncompressed RGBA8 pixels of disk-backed textures in non-streaming
+  headless seats instead of releasing them alongside VRAM-compressed pixels. Runtime `ImageTexture`s are never
+  evicted either way. Set it to `off`, `0` or `false` on the host before launch; seats inherit it. Default: on.
 - `COUCHCOOP_HEADLESS_WRAPPER="<command> --"` puts a command in front of the game executable when the host
   launches a headless seat. Use a command or script that ends by `exec`-ing its arguments (`exec "$@"`), so the
   host holds the game's own process id. A wrapper that stays alive as the game's parent, such as a compositor,

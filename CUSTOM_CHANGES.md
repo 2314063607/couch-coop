@@ -151,5 +151,20 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 [HostNetworkMonitor.cs](src/CouchCoop.Mod/Custom/HostNetworkMonitor.cs)、
 [hostNetworkReporter.ts](frontend/src/custom/hostNetworkReporter.ts)。
 
+### 后续调整：降低对局中主机与座位的常态内存
+
+- 浏览器音频改为**每次页面加载默认关闭**（忽略浏览器 localStorage 旧的 `audio: true`），当前页面仍可手动开启；
+  音频私有 FMOD 渲染后端延迟到首个非缓存音效渲染才创建，最后订阅退出时释放内存 WAV 缓存（磁盘缓存保留）。
+  跨局实例保留与自动重进逻辑保持不变。
+- 普通（非 streaming）无头 mirror 座位的纹理像素驱逐在 VRAM 压缩格式之外加入 `Rgba8`（仍只限磁盘 `.ctex` 支撑的
+  `CompressedTexture2D`，运行时 `ImageTexture` 不动）；可在启动前用 `COUCHCOOP_HEADLESS_RGBA_EVICT=off` 关闭。
+- 场景增量合并器对上游每次新建的顺序数组直接持只读引用，不再按每个连接复制一份完整顺序数组。
+
+代表提交：`9eccdbdb`（音频）及本轮 `perf(memory)` 提交。
+源码入口：[mirrorSettings.ts](frontend/src/mirror/mirrorSettings.ts)、
+[AudioService.cs](src/CouchCoop.Mod/Audio/AudioService.cs)、
+[HeadlessTextureImageEvictor.cs](src/CouchCoop.Mod/Session/HeadlessTextureImageEvictor.cs)、
+[SceneDeltaCoalescer.cs](src/CouchCoop.Mod/Server/SceneDeltaCoalescer.cs)。
+
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。

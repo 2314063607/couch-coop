@@ -340,6 +340,24 @@ if (args is [StreamingSeatRoleTests.Verb, ..])
     return;
 }
 
+// `-- scene-coalescer` runs the pure per-connection scene delta coalescer and order diff suites alone.
+if (args is ["scene-coalescer", ..])
+{
+    SceneDeltaCoalescerTests.Run();
+    SceneOrderDiffTests.Run();
+    Console.WriteLine("scene coalescer: ok");
+    return;
+}
+
+// `-- texture-evictor-policy` runs the pure texture-eviction policy, seat-role and asset-guard suites on any OS.
+if (args is ["texture-evictor-policy", ..])
+{
+    StreamingSeatRoleTests.RgbaEvictionPolicyIsScopedAndSwitchable();
+    HeadlessAssetExtractionGuardTests.Run();
+    Console.WriteLine("texture evictor policy: ok");
+    return;
+}
+
 // `-- pointer-targets`: pointer-target placement alone (pure).
 if (args is [PointerTargetPlacementTests.Verb, ..])
 {

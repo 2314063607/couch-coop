@@ -44,7 +44,7 @@ internal sealed class SceneDeltaCoalescer
 {
     private readonly Dictionary<string, PendingUpsert> _upserts = [];
     private readonly HashSet<string> _removedIds = [];
-    private List<string>? _orderedIds;
+    private IReadOnlyList<string>? _orderedIds;
     // One-shot tween hints accumulate across folds (unlike node state they are NOT latest-wins — each is a distinct
     // event to replay once), and flush on the next Take. A Full keyframe drops them (a fresh client replays nothing).
     private List<TweenHintDelta>? _hints;
@@ -134,7 +134,9 @@ internal sealed class SceneDeltaCoalescer
 
         if (delta.OrderedIds is not null)
         {
-            _orderedIds = [.. delta.OrderedIds];
+            // The producer materialises a fresh array per structural send and never mutates it after broadcast.
+            // Fold never mutates it either, so share the snapshot instead of copying ~52KB per connection.
+            _orderedIds = delta.OrderedIds;
         }
 
         _screenType = delta.ScreenType;
