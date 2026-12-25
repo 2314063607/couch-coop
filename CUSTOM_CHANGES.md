@@ -239,7 +239,7 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 - 座位待机减负：座位断连或待机且空闲 ≥5 秒、未在推流时执行一次节流 GC 与 Windows 工作集软归还（可用
   `COUCHCOOP_SEAT_MEMORY_CLEANUP=off` 关闭），不改变跨局保留实例数与任何画面画质。
 
-代表提交：`PENDING_FEATURE_COMMIT`。
+代表提交：`598f5e01`。
 源码入口：[CouchCoopHeadlessVisualSuspender.FpsThrottle.cs](src/CouchCoop.Mod/Session/CouchCoopHeadlessVisualSuspender.FpsThrottle.cs)、
 [CouchCoopWebSocketConnection.Send.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Send.cs)、
 [CouchCoopWebSocketConnection.Supersede.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Supersede.cs)、
