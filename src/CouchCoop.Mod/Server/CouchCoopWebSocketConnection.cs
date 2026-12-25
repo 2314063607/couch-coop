@@ -54,6 +54,10 @@ public sealed partial class CouchCoopWebSocketConnection
     // A socket cannot be written concurrently; this gate serializes the scene fan-out (background thread)
     // against the connection's own replies (session / action-result).
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    // Whole-message priority turnstile in front of _sendGate: small control envelopes (pong, session,
+    // host-access, action/input results) take their next turn before queued bulk scene frames. _sendGate is
+    // still held for every fragment of one WebSocket message, so turns never split a message on the wire.
+    private readonly ControlSendPriorityGate _sendPriorityGate = new();
     // Per-connection COALESCING outbound for scene state. Scene state is a snapshot stream (intermediate
     // frames are disposable), so unlike combat events we never queue a FIFO of deltas — a slow client would
     // otherwise build an unbounded backlog and a click's resulting delta would land seconds late. Instead we
@@ -769,12 +773,27 @@ public sealed partial class CouchCoopWebSocketConnection
     // Answer a `mainThread:true` latency probe: wait for the game main thread to service a deferred callback, then
     // reply. The elapsed time includes the game's per-frame scheduling delay (governed by the refresh-rate setting),
     // so the client can show game-processing latency separately from raw network RTT. Runs off the receive loop.
+    //
+    // Admission is bounded to ONE outstanding main-thread callback per connection by `_mainThreadPingGate`, so a
+    // burst or duplicate `mainThread` pings never pile up `AnswerMainThreadPingAsync` tasks. The browser computes
+    // RTT from the echoed `t0` (and matches clock samples and wake tokens by exact `t0`), so we must NOT rewrite a
+    // queued ping's `t0` to a newer one or drop its reply: a duplicate carrying the SAME `t0` is already answered by
+    // the single in-flight reply for that `t0`, and a later probe admitted after completion echoes its own `t0`.
+    internal bool TryQueueMainThreadPing(double t0)
+    {
+        if (_closing || _socket is not { State: WebSocketState.Open }) return false;
+        if (!_mainThreadPingGate.TryBegin()) return false;
+        _ = Task.Run(() => AnswerMainThreadPingAsync(t0));
+        return true;
+    }
+
     private async Task AnswerMainThreadPingAsync(double t0)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool posted;
         try
         {
-            GameDeferred.Post(() =>
+            posted = GameDeferred.Post(() =>
             {
                 _mainThreadPingGate.Complete();
                 tcs.TrySetResult();
@@ -782,26 +801,44 @@ public sealed partial class CouchCoopWebSocketConnection
         }
         catch
         {
+            posted = false;
+        }
+
+        if (!posted)
+        {
+            // Host exit refused the callback or no game main loop exists (e.g. tests): release the reservation
+            // and answer immediately instead of stalling for the full backstop and leaking the gate slot.
             _mainThreadPingGate.Complete();
-            tcs.TrySetResult(); // no game main loop (e.g. tests) → answer immediately
+            tcs.TrySetResult();
+        }
+        else
+        {
+            try
+            {
+                // Backstop so a stuck/paused main loop never leaks the probe forever. On timeout the reservation
+                // deliberately stays held until the queued callback itself runs.
+                await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Timed out — answer anyway; the measured RTT will simply be large.
+            }
         }
 
         try
         {
-            // Backstop so a stuck/paused main loop never leaks the probe forever.
-            await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await SendPongAsync(t0, true).ConfigureAwait(false);
         }
         catch
         {
-            // Timed out — answer anyway; the measured RTT will simply be large.
+            // The socket closed while the probe waited on the game main thread; a probe never faults its task.
         }
-
-        await SendPongAsync(t0, true).ConfigureAwait(false);
     }
 
     private Task SendPongAsync(double t0, bool? mainThread = null)
-        => SendBytesAsync(BrowserJson.SerializeToUtf8Bytes(
-            new BrowserPongEnvelope("pong", t0, mainThread, SeatLatProbe.Enabled ? SeatLatProbe.MonoUs() : null)));
+        => SendBytesCoreAsync(BrowserJson.SerializeToUtf8Bytes(
+            new BrowserPongEnvelope("pong", t0, mainThread, SeatLatProbe.Enabled ? SeatLatProbe.MonoUs() : null)),
+            CancellationToken.None, priorityControl: true);
 
     // One join-progress frame, serialized exactly like the pong above (BrowserJson: web camelCase, nulls omitted)
     // and pushed through the same send gate, so it interleaves safely with the join's own reply.

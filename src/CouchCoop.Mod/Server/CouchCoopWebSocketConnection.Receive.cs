@@ -259,8 +259,10 @@ public sealed partial class CouchCoopWebSocketConnection
 
                 if (string.Equals(type, "ping", StringComparison.Ordinal))
                 {
-                    // Latency probe: echo the client's `t0` back through the SAME send path as scene deltas (so the
-                    // measured RTT reflects real send congestion). No game interaction.
+                    // Latency probe: echo the client's exact `t0` back through the shared socket writer. Pongs use
+                    // the high-priority control lane (small frames already skip permessage-deflate) so they are not
+                    // stuck behind queued scene deltas; they still share the TCP socket, so network congestion is
+                    // reflected in the RTT. No game interaction.
                     var t0 = document.RootElement.TryGetProperty("t0", out var t0Element)
                         && t0Element.TryGetDouble(out var t0Value)
                         ? t0Value
@@ -273,10 +275,7 @@ public sealed partial class CouchCoopWebSocketConnection
                         && mtElement.ValueKind == JsonValueKind.True;
                     if (mainThread)
                     {
-                        if (_mainThreadPingGate.TryBegin())
-                        {
-                            _ = Task.Run(() => AnswerMainThreadPingAsync(t0));
-                        }
+                        TryQueueMainThreadPing(t0);
                     }
                     else
                     {

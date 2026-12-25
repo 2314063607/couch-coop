@@ -34,7 +34,8 @@ internal static class RenderStreamRelay
 
     internal static async Task ForwardAsync(Stream upstream, Stream browser, CouchCoopHttpRequest request,
         ReadOnlyMemory<byte> header, CancellationToken cancellationToken,
-        Func<bool>? stillCurrent = null, TimeSpan? responseTimeout = null, string? downloadCacheRoot = null)
+        Func<bool>? stillCurrent = null, TimeSpan? responseTimeout = null, string? downloadCacheRoot = null,
+        bool enableDeflate = false)
     {
         var committed = false;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -56,7 +57,12 @@ internal static class RenderStreamRelay
             var (status, headers) = ParseResponse(response);
             if (stillCurrent?.Invoke() == false) throw new IOException("The render arm changed.");
             if (status == 101) ValidateUpgrade(request, headers);
-            var compress = status == 101 && !headers.ContainsKey("Sec-WebSocket-Extensions")
+            // Render-stream transactions already carry zstd-compressed payloads on the native side. Adding a
+            // second permessage-deflate layer here buys almost no bytes on those frames and costs CPU on both
+            // the seat and the browser, so pass the capture hub's WebSocket frames through verbatim by default
+            // (each 16 KiB write still has the NetworkWriteTimeout deadline via WriteAsync). enableDeflate is
+            // kept only as an explicit opt-in for tests of the deflate bridge itself.
+            var compress = enableDeflate && status == 101 && !headers.ContainsKey("Sec-WebSocket-Extensions")
                 && WebSocketCompression.Offered(request.Header("Sec-WebSocket-Extensions"));
             if (compress)
             {

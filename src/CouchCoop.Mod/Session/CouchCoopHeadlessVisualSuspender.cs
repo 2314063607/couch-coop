@@ -9,7 +9,8 @@ namespace CouchCoop.Mod.Session;
 /// Freezes game-side decorative, particle, and spine simulation that the browser mirror replays.
 /// Uses Godot base-node processing controls and saves the original state for runtime thaw.
 /// Viewer demand gates periodic rescans. Windowed hosts install freezes on demand.
-/// Headless installs also throttle idle FPS, with pending asset loads holding the active rate.
+/// Headless installs also throttle idle FPS, with pending asset loads or an active render-stream viewer
+/// holding the active rate.
 /// </summary>
 public static partial class CouchCoopHeadlessVisualSuspender
 {
@@ -337,11 +338,14 @@ public static partial class CouchCoopHeadlessVisualSuspender
             return;
         }
 
-        var idle = !AssetLoads.HasPendingLoads && HeadlessIdleActivity.MsSinceActivity() >= IdleThresholdMs;
+        // Render-stream viewers consume capture frames while input and DOM scene deltas stay quiet. Never treat
+        // an active stream as idle, and if it became active while already throttled restore the baseline.
+        var streamActive = IsRenderStreamActiveNow();
+        var idle = ShouldIdleFpsThrottle(AssetLoads.HasPendingLoads, HeadlessIdleActivity.MsSinceActivity(), streamActive);
 
         if (!idle)
         {
-            if (_suspended)
+            if (_suspended || _fpsThrottled)
             {
                 Resume();
             }

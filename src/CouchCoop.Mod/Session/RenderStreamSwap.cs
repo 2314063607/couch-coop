@@ -437,6 +437,7 @@ internal sealed class RenderStreamSwap : IDisposable
     {
         State = state;
         Reason = reason;
+        CouchCoopHeadlessVisualSuspender.SetRenderStreamViewerActive(WantingPages.Length > 0);
         _onChanged();
     }
 
@@ -444,6 +445,7 @@ internal sealed class RenderStreamSwap : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CouchCoopHeadlessVisualSuspender.SetRenderStreamViewerActive(false);
         _setStreamSpinesArmed(false);
         CancelGrace();
         _signals?.Dispose();

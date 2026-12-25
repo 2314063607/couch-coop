@@ -97,6 +97,12 @@ if (args is ["custom-conn-panel", ..])
     await WebSocketJoinLifecycleTests.RunAsync();
     InputMappingTests.Run();
     RenderStreamSwapTests.Run();
+    IdleStreamViewerTests.Run();
+    SeatMemoryHygieneTests.Run();
+    await ControlSendPriorityTests.RunAsync();
+    await SupersededConnectionRetireTests.RunAsync();
+    await CustomCompressionTests.RunAsync();
+    await CustomStreamRelayCacheTests.RunAsync();
     Console.WriteLine("custom-conn-panel tests passed");
     return;
 }
@@ -959,6 +965,8 @@ if (args is ["host-render-scene-demand", ..])
 if (args is ["renderer-swap", ..])
 {
     RenderStreamSwapTests.Run();
+    IdleStreamViewerTests.Run();
+    SeatMemoryHygieneTests.Run();
     await BrowserServerRouteTests.RunHostRenderSceneDemandAsync();
     await BrowserServerRouteTests.RunPresentationFencesAsync();
     await BrowserServerRouteTests.RunPresentationTeardownAsync();

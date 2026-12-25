@@ -308,6 +308,10 @@ export interface MirrorClient {
   // Start/stop/reschedule the latency probe at runtime (ms; 0 = off). Used to run the ping→pong probe only while
   // the settings panel is open, without reconnecting. Clears and re-arms the ping timer.
   setPingInterval(intervalMs: number): void;
+  // Recorded on the socket `close` event BEFORE `finishConnection` notifies when the server retired this
+  // session's socket with close code 4001 / reason "seat-superseded". Left unset on manual `close()` and on
+  // ordinary network drops so callers never mistake their own teardown for a supersession.
+  lastCloseInfo?: { code: number; reason: string } | null;
   close(): void;
 }
 
@@ -1296,6 +1300,9 @@ export function connectMirrorClient(options: {
   });
 
   socket.addEventListener("close", (event) => {
+    if (event.reason === "seat-superseded" || event.code === 4001) {
+      client.lastCloseInfo = { code: event.code, reason: event.reason };
+    }
     const diagnosticClose: {
       kind: "ws-close";
       role: "host" | "seat";
@@ -1311,7 +1318,11 @@ export function connectMirrorClient(options: {
     if (event.code >= 1000 && event.code <= 4999) diagnosticClose.code = event.code;
     lifecycleEvent(diagnosticClose);
     reproRecorder.tapWsLifecycle("close", diagnosticSocketRole);
+    // If an earlier `error`/`server-reload` already published `disconnected`, finishConnection's `changed`
+    // guard would swallow this notification — re-notify so the supersession close info is never missed.
+    const alreadyDisconnected = client.status === "disconnected";
     finishConnection();
+    if (alreadyDisconnected && client.lastCloseInfo) options.onChange?.();
   });
 
   socket.addEventListener("error", () => lifecycleEvent({

@@ -215,7 +215,7 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 - 座位进程在转场/场景未挂载期间（如 SL 场景拆除时）于主线程执行输入前同步检查一次转场/场景有效性：不安全时直接丢弃本次输入并取消半截按压，
   不执行 `PlaceTarget` 或输入注入，避免往已销毁场景节点灌输入；纯事实读取，不加任何定时器或轮询。
 
-代表提交：`63a9950f04da`（本地提交，未推送）。
+代表提交：`41bd496f`。
 源码入口：[ConnectionRegistry.cs](src/CouchCoop.Mod/Connections/ConnectionRegistry.cs)、
 [CouchCoopWebSocketConnection.Join.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Join.cs)、
 [HeadlessClientManager.Allocation.cs](src/CouchCoop.Mod/Session/HeadlessClientManager.Allocation.cs)、
@@ -223,6 +223,29 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 [HostBrowserAccessGameSource.cs](src/CouchCoop.Mod/Runtime/HostBrowserAccessGameSource.cs)、
 [BrowserInputExecutor.cs](src/CouchCoop.Mod/Protocol/BrowserInputExecutor.cs)、
 [SettingsHelpTip.vue](frontend/src/mirror/SettingsHelpTip.vue)、[messages.ts](frontend/src/i18n/messages.ts)。
+
+### 新渲染器 8 帧误降、心跳优先发送、面板 RTT、被取代旧连接退役与座位待机减负
+
+- 新渲染器（render-stream）在席时不再因 1 秒无输入或旧 DOM 场景增量停发而把座位 `Engine.MaxFps` 降到 8：
+  座位流呈现接管期间与流退出后 2 秒缓冲内保持基线帧率，若已处空闲降帧则恢复基线；纯 DOM 座位原逻辑不变。
+- 心跳 `pong`、`session`、`host-access` 与输入/操作结果包走高优先级控制车道，在整条 WebSocket 消息边界插队，
+  不再排在已积压的大场景帧后面；保持分片绝不交叉、场景 keyframe/delta 顺序与防饿死上限；浏览器 `t0` 精确回声不变，
+  主线程 ping 在途期间合并重复/多余请求并修复退出拒绝入队时的闸门名额泄漏。
+- 顶部流量框展开后显示当前 WS RTT 与 p50/p95（超过 120ms 标红并给出说明），复用已有网络探测不额外发高频 ping。
+- 被新会话取代的旧会话：主机主动向其协调 socket 发送 `4001 seat-superseded` 关闭，仅退役旧连接、不影响新会话也不释放座位；
+  被关闭的旧页面清掉自动重连目标与座位重试目标、取消 `holdSeatView` 等全部重试定时器并锁死自动重连/自动重进，
+  退回选人页等待用户手动点选或输名字（仅手动 `submitJoin` 解锁；手动主动接管别人的座位完全保留且不受限制）。
+- 晚高峰画面减负：render-stream 中继默认不再叠加第二层 `permessage-deflate`（原生事务已含 zstd），原样透传画面帧。
+- 座位待机减负：座位断连或待机且空闲 ≥5 秒、未在推流时执行一次节流 GC 与 Windows 工作集软归还（可用
+  `COUCHCOOP_SEAT_MEMORY_CLEANUP=off` 关闭），不改变跨局保留实例数与任何画面画质。
+
+代表提交：`PENDING_FEATURE_COMMIT`。
+源码入口：[CouchCoopHeadlessVisualSuspender.FpsThrottle.cs](src/CouchCoop.Mod/Session/CouchCoopHeadlessVisualSuspender.FpsThrottle.cs)、
+[CouchCoopWebSocketConnection.Send.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Send.cs)、
+[CouchCoopWebSocketConnection.Supersede.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Supersede.cs)、
+[MirrorApp.vue](frontend/src/mirror/MirrorApp.vue)、[TrafficOverlay.vue](frontend/src/custom/TrafficOverlay.vue)、
+[RenderStreamRelay.cs](src/CouchCoop.Mod/Server/RenderStreamRelay.cs)、
+[SeatMemoryHygiene.cs](src/CouchCoop.Mod/Custom/SeatMemoryHygiene.cs)。
 
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。

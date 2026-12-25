@@ -202,6 +202,7 @@ public sealed partial class HeadlessClientManager
                     {
                         _sessionToSlot.Remove(sk);
                         ConnectionRegistry.Shared.SupersedeSession(sk);
+                        ConnectionRegistry.Shared.NotifySessionSuperseded(sk);
                     }
                     _sessionToSlot[sessionId] = slot;
                 CancelBrowserReconnectGraceLocked(slot);
@@ -244,6 +245,7 @@ public sealed partial class HeadlessClientManager
                 {
                     _sessionToSlot.Remove(sk);
                     ConnectionRegistry.Shared.SupersedeSession(sk);
+                    ConnectionRegistry.Shared.NotifySessionSuperseded(sk);
                 }
                 _sessionToSlot[sessionId] = slot;
                 CancelBrowserReconnectGraceLocked(slot);

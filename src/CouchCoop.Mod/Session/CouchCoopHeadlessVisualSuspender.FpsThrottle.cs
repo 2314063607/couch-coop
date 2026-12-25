@@ -1,6 +1,7 @@
 using CouchCoop.Mod.Runtime;
 using Godot;
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace CouchCoop.Mod.Session;
@@ -27,6 +28,68 @@ public static partial class CouchCoopHeadlessVisualSuspender
 
         // Engine.MaxFps must be set on the main thread; CallDeferred marshals there regardless of caller thread.
         GameDeferred.Post(RestoreFps);
+    }
+
+    // A render-stream viewer consumes capture frames, not DOM scene deltas or mouse input, so input/delta quiet
+    // is NOT idleness while a stream owns or is acquiring presentation. After stream presentation releases we
+    // hold the active rate briefly so teardown and the first mirror frames never dip to the idle cap.
+    private const long StreamExitHoldMs = 2000;
+
+    private static volatile bool _renderStreamViewerActive;
+    private static long _lastStreamActiveMs;
+
+    /// <summary>
+    /// Optional cross-thread push signal for render-stream viewer/stream demand, layered on top of
+    /// <see cref="HeadlessViewportConfigurator.StreamOwnsPresentation"/>. Memory-only and safe from any thread.
+    /// </summary>
+    internal static void SetRenderStreamViewerActive(bool active)
+    {
+        _renderStreamViewerActive = active;
+        if (active)
+        {
+            Volatile.Write(ref _lastStreamActiveMs, System.Environment.TickCount64);
+            if (_fpsThrottled) NotifyMainThreadActivity();
+        }
+    }
+
+    // Main-thread read of plain in-memory stream flags only: no capture, native scene, or timer probes.
+    internal static bool IsRenderStreamActiveNow()
+    {
+        var ownsPresentation = HeadlessViewportConfigurator.StreamOwnsPresentation;
+        var viewerActive = _renderStreamViewerActive;
+        if (ownsPresentation || viewerActive)
+        {
+            Volatile.Write(ref _lastStreamActiveMs, System.Environment.TickCount64);
+        }
+
+        return ComputeStreamActivityHold(ownsPresentation, viewerActive,
+            Volatile.Read(ref _lastStreamActiveMs), System.Environment.TickCount64, StreamExitHoldMs);
+    }
+
+    internal static bool ComputeStreamActivityHold(bool streamOwnsPresentation, bool streamViewerActive,
+        long lastStreamActiveMs, long nowMs, long holdMs)
+    {
+        if (streamOwnsPresentation || streamViewerActive) return true;
+        return lastStreamActiveMs > 0 && nowMs >= lastStreamActiveMs && nowMs - lastStreamActiveMs < holdMs;
+    }
+
+    internal static bool ShouldIdleFpsThrottle(bool hasPendingLoads, long msSinceActivity, bool streamActive)
+        => !streamActive && !hasPendingLoads && msSinceActivity >= IdleThresholdMs;
+
+    internal enum IdleFpsAction { None, ApplyIdleThrottle, RestoreBaseline }
+
+    // Pure FPS decision shared with Tick's reconciliation shape. When a stream activates (or any activity
+    // resumes), an already-throttled seat is explicitly told to restore the baseline rather than merely
+    // skipping ApplyFpsThrottle.
+    internal static IdleFpsAction ComputeIdleFpsAction(bool fpsThrottled, bool hasPendingLoads,
+        long msSinceActivity, bool streamActive)
+    {
+        if (!ShouldIdleFpsThrottle(hasPendingLoads, msSinceActivity, streamActive))
+        {
+            return fpsThrottled ? IdleFpsAction.RestoreBaseline : IdleFpsAction.None;
+        }
+
+        return fpsThrottled ? IdleFpsAction.None : IdleFpsAction.ApplyIdleThrottle;
     }
 
     internal static bool ShouldTrackAssetLoading(bool enabled, bool started, bool rescanOnly, bool completed)

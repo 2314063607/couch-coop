@@ -88,7 +88,8 @@ internal static class CustomCompressionTests
             var request = (await CouchCoopHttpRequest.TryReadAsync(counted, stop.Token))!;
             using var target = await RenderStreamRelay.ConnectUpstreamAsync(IPAddress.Loopback, nativePort, stop.Token);
             await RenderStreamRelay.ForwardAsync(target.GetStream(), counted, request,
-                RenderStreamRelay.RequestHeader(request, "/render-stream", $"127.0.0.1:{nativePort}", "http://127.0.0.1"), stop.Token);
+                RenderStreamRelay.RequestHeader(request, "/render-stream", $"127.0.0.1:{nativePort}", "http://127.0.0.1"), stop.Token,
+                enableDeflate: compressed);
         }, stop.Token);
         if (externalBrowser)
         {

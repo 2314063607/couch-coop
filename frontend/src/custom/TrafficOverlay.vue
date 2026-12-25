@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
+import { ref, computed, onMounted, onUnmounted } from "vue";
 import { traffic, resetTraffic } from "./traffic";
+import { sharedWsRtt, buildRttDisplay } from "./trafficRtt";
 import { mirrorSettings } from "@/mirror/mirrorSettings";
 const expanded = ref(false);
 const panel = ref<HTMLElement>();
@@ -52,10 +53,20 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(clampPosition);
     if (panel.value) resizeObserver.observe(panel.value);
   }
+  sharedWsRtt.start();
 });
-onUnmounted(() => { window.removeEventListener("resize", clampPosition); resizeObserver?.disconnect(); });
+onUnmounted(() => { window.removeEventListener("resize", clampPosition); resizeObserver?.disconnect(); sharedWsRtt.stop(); });
 const mb = (bytes: number) => (bytes / 1048576).toFixed(2);
 const rate = ref(0);
+const rttDisplay = computed(() => {
+  // Depend on rate so the existing 1s tick also refreshes staleness and locale text.
+  void rate.value;
+  return buildRttDisplay(sharedWsRtt.state);
+});
+function toggleExpanded(): void {
+  expanded.value = !expanded.value;
+  if (expanded.value) sharedWsRtt.refresh();
+}
 const total = () => traffic.http + traffic.received + traffic.sent;
 let samples: { time: number; bytes: number }[] = [];
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -68,6 +79,7 @@ onMounted(() => {
     while (samples.length > 2 && samples[1].time <= now.time - 3000) samples.shift();
     const first = samples[0];
     rate.value = now.time > first.time ? Math.max(0, now.bytes - first.bytes) * 1000 / (now.time - first.time) : 0;
+    sharedWsRtt.refresh();
   }, 1000);
 });
 onUnmounted(() => clearInterval(timer));
@@ -84,10 +96,12 @@ function saveData(refreshRate = 12): void {
       <button class="drag-handle" :class="{ dragging }" aria-label="拖动流量面板" title="按住拖动"
         @pointerdown.stop.prevent="startDrag" @pointermove.stop.prevent="moveDrag"
         @pointerup.stop="stopDrag" @pointercancel.stop="stopDrag" @lostpointercapture="stopDrag">⠿</button>
-      <button @click="expanded = !expanded">{{ traffic.compressed ? '应用数据约' : '流量约' }} {{ mb(total()) }} MiB · {{ (rate / 1024).toFixed(1) }} KiB/s</button>
+      <button @click="toggleExpanded">{{ traffic.compressed ? '应用数据约' : '流量约' }} {{ mb(total()) }} MiB · {{ (rate / 1024).toFixed(1) }} KiB/s</button>
     </div>
     <div v-if="expanded">
       <p>HTTP {{ mb(traffic.http) }} MiB · WS ↓ {{ mb(traffic.received) }} / ↑ {{ mb(traffic.sent) }} MiB</p>
+      <p class="ws-rtt" :class="{ 'ws-rtt-high': rttDisplay.high }" data-testid="ws-rtt">{{ rttDisplay.line }}</p>
+      <p class="ws-rtt-hint" data-testid="ws-rtt-hint">{{ rttDisplay.hint }}</p>
       <p>本地缓存命中 {{ traffic.hits }} 次，读取 {{ mb(traffic.saved) }} MiB</p>
       <p>统计不含运营商封装、重传及隧道开销。WS 为应用载荷。</p>
       <p v-if="traffic.compressed">已协商 WS 压缩。上述 WS 字节为解压后数据，实际传输量通常更小。</p>
@@ -103,4 +117,7 @@ function saveData(refreshRate = 12): void {
 .drag-handle { touch-action: none; user-select: none; min-width: 36px; min-height: 36px; cursor: grab; }
 .drag-handle.dragging { cursor: grabbing; }
 button { color: inherit; background: #30394a; border: 0; padding: 6px; border-radius: 4px; cursor: pointer; }
+.ws-rtt { font-weight: 600; color: #8ce99a; margin: 4px 0 2px; }
+.ws-rtt.ws-rtt-high { color: #ffa8a8; }
+.ws-rtt-hint { font-size: 11px; opacity: 0.85; margin: 0 0 4px; }
 </style>

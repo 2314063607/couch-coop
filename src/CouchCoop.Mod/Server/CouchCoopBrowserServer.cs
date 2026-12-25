@@ -75,6 +75,7 @@ public sealed partial class CouchCoopBrowserServer(
     private readonly bool _ownsHeadlessManager = headlessManager is null;
     private readonly BrowserSessionRegistry _sessionRegistry = new();
     private readonly ConcurrentDictionary<Guid, CouchCoopWebSocketConnection> _connections = new();
+    private bool _supersedeSubscribed;
     private readonly NetworkAdmissionLimiter _admission = admission ?? new NetworkAdmissionLimiter(
         () => envelopeFactory is null ? null : new CouchCoopLobbyParticipation(envelopeFactory.RuntimeHost).MaxLobbyPlayers());
     private readonly AudioTmpSfxRoute _audioTmpSfxRoute = new(new GodotAudioTmpSfxSource());
@@ -302,6 +303,7 @@ public sealed partial class CouchCoopBrowserServer(
             // A dispatched old-generation request may finish its handshake after StopGenerationAsync took
             // the connection snapshot. Reject it before it can remain usable without a scene stream.
             if (_generationStopped) throw new OperationCanceledException("Browser server generation stopped.");
+            EnsureSupersedeSubscriptionLocked();
             _rendererSubscription ??= HasSelfRenderStream ? rendererSwapHost?.SubscribeRendererChanged(OnRendererChanged) : null;
             if (!_decorSubscribed)
             {
@@ -314,6 +316,34 @@ public sealed partial class CouchCoopBrowserServer(
             generation = ++_browserDemandGeneration;
         }
         PublishBrowserDemand(count, generation);
+    }
+
+    // Close ONLY superseded sessions' host coordination sockets, never the seat itself and never the new
+    // session's socket. Held weakly so a hot-reload generation can be collected after StopGenerationAsync.
+    private void EnsureSupersedeSubscriptionLocked()
+    {
+        if (_isHeadlessClient || _supersedeSubscribed) return;
+        _supersedeSubscribed = true;
+        var weakSelf = new WeakReference<CouchCoopBrowserServer>(this);
+        Action<Guid>? handler = null;
+        handler = sessionId =>
+        {
+            if (!weakSelf.TryGetTarget(out var server))
+            {
+                if (handler is not null) ConnectionRegistry.Shared.SessionSuperseded -= handler;
+                return;
+            }
+            if (server._isHeadlessClient || server._generationStopped || sessionId == Guid.Empty) return;
+            _ = server.RetireSupersededSessionConnectionsAsync(sessionId);
+        };
+        ConnectionRegistry.Shared.SessionSuperseded += handler;
+    }
+
+    internal async Task<int> RetireSupersededSessionConnectionsAsync(Guid sessionId)
+    {
+        if (_isHeadlessClient || _generationStopped || sessionId == Guid.Empty) return 0;
+        return await CouchCoopWebSocketConnection.CloseSupersededConnectionsAsync(
+            _connections.Values.ToArray(), sessionId).ConfigureAwait(false);
     }
 
     private void UnregisterConnection()

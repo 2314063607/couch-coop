@@ -418,6 +418,12 @@ const everConnected = new WeakSet<MirrorClient>();
 // Armed while a join is in flight (see the `pendingName` watcher); the last line of defence against a
 // never-ending "Joining…".
 let joinTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+// Set when the server closed a socket of ours with 4001 / "seat-superseded" because a newer session took over.
+// Only a user's manual submitJoin unlocks it; every automatic join/rejoin/hold/recovery path checks it.
+let supersededLatch = false;
+let manualJoinAfterConnect: { name: string; playerId?: string } | null = null;
+const SUPERSEDE_NOTICE =
+  "Connection superseded by a newer session. Pick a seat to join again. / 此连接已被新会话取代，请手动点选座位重新加入。";
 // The drop PHASE + attempt counter (reconnectPolicy owns the rules; this is the reactive cell they live in, so
 // the screen can tell a 1s blip — "Reconnecting…", spinner, no copy — from a host that is genuinely gone or a
 // seat the host refuses. Deliberately reactive,
@@ -616,6 +622,58 @@ function syncHostStaticBg(): void {
   hostClient.sendSettings({ staticBg, ...(streamStaticBg || previousStreamStaticBg ? { streamStaticBg } : {}) });
 }
 
+function isSupersedeClose(info: { code: number; reason: string } | null | undefined): boolean {
+  return info?.reason === "seat-superseded" || info?.code === 4001;
+}
+
+// Retire the superseded pair (host coordination socket and/or seat view socket) and return to the picker on
+// ONE fresh, stream-gated host socket. While `supersededLatch` holds, that socket never auto-joins, auto-rejoins,
+// auto-takes-host-view, or opens a seat view — it exists only so the user can see the roster and tap manually.
+function latchSupersededByServer(): void {
+  if (supersededLatch) return;
+  supersededLatch = true;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (joinTimeoutTimer !== null) {
+    clearTimeout(joinTimeoutTimer);
+    joinTimeoutTimer = null;
+  }
+  manualJoinAfterConnect = null;
+  presentationTarget.value = null;
+  rejoinTarget = null;
+  lastJoinAttempt = null;
+  seatViewTarget = null;
+  autoJoinSent = true;
+  hostViewRequested = true;
+  viewIntentBeforeHostOnly = null;
+  joined.value = false;
+  directView.value = false;
+  audioRoute.value = null;
+  pendingName.value = null;
+  joinSession.value = null;
+  hostSession.value = null;
+  joinProgress.value = null;
+  joinDetail.value = null;
+  seatNotice.value = null;
+  reconnectState.value = steadyReconnectState();
+
+  // Retire BEFORE closing: mirrorClient.close() can synchronously dispatch socket close in test doubles, and
+  // those callbacks must never schedule a drop recovery.
+  allClients.forEach((client) => {
+    retiredClients.add(client);
+    client.close();
+  });
+  allClients.length = 0;
+
+  activeClient = makeClient();
+  mirrorState.value = activeClient.state;
+  status.value = activeClient.status;
+  revision.value = activeClient.state.revision;
+  joinMessage.value = SUPERSEDE_NOTICE;
+}
+
 function makeClient(url?: string, watchStream = false): MirrorClient {
   if (!sceneAblation.streamsScene) watchStream = false;
   // Seat redirects carry an explicit watched URL; a gate (the app-shell ablation, or the new renderer, which shows
@@ -643,7 +701,15 @@ function makeClient(url?: string, watchStream = false): MirrorClient {
     trailDrive: mirrorSettings.trailDriveCapable,
     pingIntervalMs: desiredPingIntervalMs(),
     onChange() {
-      if (unmounted || retiredClients.has(c)) return;
+      if (unmounted) return;
+      // BEFORE host/active routing and `handleActiveClientDrop`: either socket of the old pair receiving
+      // seat-superseded retires the whole old pair and latches automatic recovery off.
+      if (isSupersedeClose(c.lastCloseInfo)) {
+        c.lastCloseInfo = null;
+        latchSupersededByServer();
+        return;
+      }
+      if (retiredClients.has(c)) return;
       // ABOVE the staleness guard on purpose: "did this socket ever open?" is a fact about the CLIENT, not about
       // whether it happens to be the active one when it is asked. See `everConnected`.
       if (c.status === "connected") everConnected.add(c);
@@ -778,6 +844,12 @@ function makeClient(url?: string, watchStream = false): MirrorClient {
       }
       // Seat-targeted rejoin FIRST: it carries the exact playerId, so it must win over a `?name=` auto-join
       // (which only knows a label) when both are armed after a reconnect.
+      if (manualJoinAfterConnect && c === activeClient) {
+        const queued = manualJoinAfterConnect;
+        manualJoinAfterConnect = null;
+        c.sendJoin(queued.name, queued.playerId);
+        return;
+      }
       maybeAutoRejoin();
       maybeAutoJoin();
       maybeAutoHostView();
@@ -1199,6 +1271,11 @@ function onSeatChosen(name: string, playerId?: string): void {
 function submitJoin(name: string, playerId?: string): void {
   const trimmed = trimName(name);
   if (!trimmed || pendingName.value) return;
+  // Manual user submit (picker tap or typed name) is the ONLY unlock for supersededLatch. Automatic callers
+  // (maybeAuto*) are all gated on supersededLatch above and can never reach this unlock while latched.
+  const wasSupersededLatched = supersededLatch;
+  supersededLatch = false;
+  manualJoinAfterConnect = null;
   presentationTarget.value = null;
   joinMessage.value = null; // clear a prior rejection on a fresh attempt
   joinDetail.value = null;
@@ -1235,6 +1312,13 @@ function submitJoin(name: string, playerId?: string): void {
     activeClient.sendWatch(false);
     seatViewTarget = syntheticPort;
     openSeatView(syntheticPort);
+    return;
+  }
+  if (wasSupersededLatched && activeClient.status !== "connected") {
+    // The display-only host socket dropped or is still connecting: reconnect a host socket and send THIS
+    // manual join once it opens, rather than dropping the user's tap on a closed transport.
+    manualJoinAfterConnect = playerId !== undefined ? { name: trimmed, playerId } : { name: trimmed };
+    reconnectToHost();
     return;
   }
   activeClient.sendJoin(trimmed, playerId);
@@ -1283,6 +1367,7 @@ watch(pendingName, (name) => {
 // Shared by the redirect and by the hold's retry so the two cannot build a different URL — the query is rebuilt
 // from the CURRENT settings each time, so a viewer who changed one while waiting gets it honoured on the retry.
 function openSeatView(target: string | number): void {
+  if (supersededLatch) return;
   if (audioRoute.value?.kind !== "seat" || audioRoute.value.route !== target) {
     audioRoute.value = { kind: "seat", route: target };
   }
@@ -1324,6 +1409,7 @@ const { audioUnavailable, stopAudioEngine, unlockAudioFromGesture, onAudioVisibi
 // report is that the view is not here and we are still trying. Same `reconnectTimer` guard and same backoff ladder
 // as the teardown path, so the two signals one drop produces (`close`, then `error`) schedule exactly one retry.
 function holdSeatView(target: string | number): void {
+  if (supersededLatch) return;
   if (reconnectTimer !== null) return;
   // The socket that just died. Retired on the next attempt rather than left in `allClients`: a hold can legitimately
   // run for hours at the ladder's 10s cap, and every attempt that stayed on that list would keep a dead socket and
@@ -1334,7 +1420,7 @@ function holdSeatView(target: string | number): void {
     reconnectTimer = null;
     // The seat we were holding must still be the seat we hold — anything that let go of it (a full teardown, a
     // fresh join) already cleared the port, and reaching for it anyway would be this file's own stale-timer bug.
-    if (seatViewTarget !== target) return;
+    if (supersededLatch || seatViewTarget !== target) return;
     retiredClients.add(dead);
     dead.close();
     const at = allClients.indexOf(dead);
@@ -1348,6 +1434,18 @@ function holdSeatView(target: string | number): void {
 // picker on the original host and start reconnecting. Guarded by `reconnectTimer` so the several signals a single
 // drop produces (last-gasp envelope, then `close`, then `error`) schedule exactly one attempt.
 function handleActiveClientDrop(): void {
+  if (supersededLatch) {
+    // Never schedule reconnectTimer for a superseded session. Stay on the picker with the supersede notice.
+    presentationTarget.value = null;
+    joined.value = false;
+    directView.value = false;
+    pendingName.value = null;
+    joinSession.value = null;
+    seatViewTarget = null;
+    reconnectState.value = steadyReconnectState();
+    joinMessage.value = SUPERSEDE_NOTICE;
+    return;
+  }
   if (reconnectTimer !== null) return;
   // TRANSIENT BY DEFAULT. A drop only advances the phase (reconnectPolicy decides when enough attempts have failed
   // to escalate); the screen shows a brief "Reconnecting…" + spinner meanwhile. The old behavior — the full "the
@@ -1397,6 +1495,10 @@ function reconnectToHost(): void {
   // whose socket dropped re-takes the host row by itself once the new connection has a roster.
   autoJoinSent = rejoinTarget !== null;
   hostViewRequested = rejoinTarget !== null;
+  if (supersededLatch) {
+    autoJoinSent = true;
+    hostViewRequested = true;
+  }
   // The host-only grant is temporary. The replacement socket may start on a multiplayer screen.
   if (viewIntentBeforeHostOnly !== null) viewIntent.value = viewIntentBeforeHostOnly;
   viewIntentBeforeHostOnly = null;
@@ -1410,6 +1512,7 @@ function reconnectToHost(): void {
 // host has reloaded the saved run — mid-run the row reads `offline` and this stays null). No tap required, which
 // is the whole point: the viewer's instruction was "wait for the host to reload the run".
 function maybeAutoRejoin(): void {
+  if (supersededLatch) return;
   if (!rejoinTarget || joined.value || directView.value || pendingName.value) return;
   if (status.value !== "connected") return;
   const seat = findAutoRejoinSeat(joinSession.value?.players ?? [], rejoinTarget);
@@ -1419,6 +1522,7 @@ function maybeAutoRejoin(): void {
 
 // `?name=` in the page URL is an auto-join: once connected (and not already joined/pending), join straight in.
 function maybeAutoJoin(): void {
+  if (supersededLatch) return;
   if (joined.value || directView.value || pendingName.value || viewIntent.value !== "player" || !urlSeatName.value) return;
   if (status.value !== "connected") return;
   // F3 — NOT on a screen the host says nobody can join (main menu, singleplayer character select, singleplayer
@@ -1462,6 +1566,7 @@ function maybeAutoJoin(): void {
 // rest of the session, recoverable only by knowing to press "Control host". The marker retains host intent
 // while waiting for a supported multiplayer screen.
 function maybeAutoHostView(): void {
+  if (supersededLatch) return;
   if (hostViewRequested || joined.value || directView.value || pendingName.value) return;
   if (status.value !== "connected") return;
   const session = joinSession.value;

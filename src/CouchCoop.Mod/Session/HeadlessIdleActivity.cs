@@ -24,4 +24,8 @@ public static class HeadlessIdleActivity
 
     /// <summary>Milliseconds elapsed since the last <see cref="Mark"/>. Safe to call from any thread.</summary>
     public static long MsSinceActivity() => Environment.TickCount64 - Volatile.Read(ref _lastActivityMs);
+
+    /// <summary>Test-only clock override so idle thresholds can be exercised without sleeping.</summary>
+    internal static void SetLastActivityMsForTests(long lastActivityMs)
+        => Volatile.Write(ref _lastActivityMs, lastActivityMs);
 }

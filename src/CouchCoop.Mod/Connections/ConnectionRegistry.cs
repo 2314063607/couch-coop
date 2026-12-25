@@ -22,6 +22,9 @@ public sealed class ConnectionRegistry
     private long _revision;
     private int _overflow;
 
+    /// <summary>Raised when a session's seat binding (or live row) is superseded by a newer session.</summary>
+    internal event Action<Guid>? SessionSuperseded;
+
     public ConnectionRegistry(TimeProvider? time = null) : this(time, null) { }
     internal ConnectionRegistry(TimeProvider? time, Func<TimeSpan, CancellationToken, Task>? delay,
         ConnectionArrivalLog? arrivals = null)
@@ -128,10 +131,30 @@ public sealed class ConnectionRegistry
     {
         lock (_gate)
         {
-            if (!_clients.TryGetValue(id, out var entry) || entry.Hidden) return;
-            if (entry.Stage == ConnectionStage.Failed || entry.Issue is { IsWarning: false }) return;
-            if (entry.Stage is not (ConnectionStage.LoadingView or ConnectionStage.Complete)) return;
-            HideSuperseded(entry);
+            if (_clients.TryGetValue(id, out var entry) && !entry.Hidden
+                && entry.Stage != ConnectionStage.Failed && entry.Issue is not { IsWarning: false }
+                && entry.Stage is ConnectionStage.LoadingView or ConnectionStage.Complete)
+            {
+                HideSuperseded(entry);
+            }
+        }
+        // Notify even when the row was already Hidden (or past LoadingView): a socket bound to the retired
+        // session id must still be closed so its page cannot keep driving or auto-rejoin the seat.
+        NotifySessionSuperseded(id);
+    }
+
+    /// <summary>
+    /// Raise <see cref="SessionSuperseded"/> for seat-binding takeovers even if the registry row was already
+    /// hidden or absent. Runs outside the registry lock and isolates subscriber failures from join callers.
+    /// </summary>
+    internal void NotifySessionSuperseded(Guid id)
+    {
+        var handler = SessionSuperseded;
+        if (handler is null) return;
+        foreach (Action<Guid> subscriber in handler.GetInvocationList())
+        {
+            try { subscriber(id); }
+            catch { /* One retiring connection listener must never abort a join. */ }
         }
     }
 
