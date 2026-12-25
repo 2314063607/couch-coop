@@ -140,6 +140,15 @@ describe("agentBridge (?agent=1 opt-in bridge)", () => {
     expect(join).toHaveBeenLastCalledWith("房主", "p:1");
   });
 
+  it("detached/destructured method calls do not depend on `this` binding", () => {
+    const { api, join } = harness();
+    const { joinRow, viewHost } = api;
+    expect(joinRow("测试")).toMatchObject({ ok: true });
+    expect(join).toHaveBeenCalledWith("测试猫", "p:1002");
+    expect(viewHost()).toMatchObject({ ok: true });
+    expect(join).toHaveBeenLastCalledWith("房主", "p:1");
+  });
+
   it("installs only when agent=1 is present and cleans up on dispose", () => {
     const { deps } = harness();
     const g = globalThis as unknown as { window?: unknown; __couchAgent?: unknown };

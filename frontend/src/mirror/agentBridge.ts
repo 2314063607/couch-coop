@@ -147,6 +147,15 @@ export function createAgentBridgeApi(deps: AgentBridgeDeps): AgentBridgeApi {
     return client.sendInput({ ...message, ...stamps(client) });
   }
 
+  function doJoin(name: string, playerId?: string): Record<string, unknown> {
+    const trimmed = name.trim();
+    if (!trimmed) return { ok: false, reason: "empty-name" };
+    deps.join(trimmed, playerId);
+    const result = { ok: true, name: trimmed, playerId: playerId ?? null };
+    note({ op: "join", ...result });
+    return result;
+  }
+
   function tap(x: number, y: number, button: "left" | "right" = "left") {
     const cx = Math.round(x * 100) / 100;
     const cy = Math.round(y * 100) / 100;
@@ -270,14 +279,7 @@ export function createAgentBridgeApi(deps: AgentBridgeDeps): AgentBridgeApi {
       note({ op: "drag", from: [x1, y1], to: [x2, y2], ...result });
       return result;
     },
-    join(name, playerId) {
-      const trimmed = name.trim();
-      if (!trimmed) return { ok: false, reason: "empty-name" };
-      deps.join(trimmed, playerId);
-      const result = { ok: true, name: trimmed, playerId: playerId ?? null };
-      note({ op: "join", ...result });
-      return result;
-    },
+    join: doJoin,
     joinRow(key) {
       const roster = deps.getRosterSession()?.players ?? [];
       const lower = key.trim().toLowerCase();
@@ -288,13 +290,13 @@ export function createAgentBridgeApi(deps: AgentBridgeDeps): AgentBridgeApi {
         note({ op: "joinRow", key, ok: false, reason: "not-in-roster" });
         return { ok: false, reason: "not-in-roster", key };
       }
-      return this.join(player.name, player.playerId ?? undefined);
+      return doJoin(player.name, player.playerId ?? undefined);
     },
     viewHost() {
       const roster = deps.getRosterSession()?.players ?? [];
       const host = roster.find((p) => p.isHost);
       if (!host) return { ok: false, reason: "host-row-missing" };
-      return this.join(host.name, host.playerId ?? undefined);
+      return doJoin(host.name, host.playerId ?? undefined);
     },
     log() {
       return history.slice();
