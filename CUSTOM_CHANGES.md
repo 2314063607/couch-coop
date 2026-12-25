@@ -276,7 +276,7 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
   点击/按键/滚轮/拖拽全部走与真人完全相同的 `sendInput` 真实输入通道（附当前流呈现 epoch/revision），不走游戏语义动作；
   `join`/`joinRow`/`viewHost` 复用列表手动提交的 `submitJoin` 入口。
 
-代表提交：`PENDING_FEATURE_COMMIT`。
+代表提交：`814d9b19`。
 源码入口：[agentBridge.ts](frontend/src/mirror/agentBridge.ts)、[MirrorApp.vue](frontend/src/mirror/MirrorApp.vue)。
 
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
