@@ -367,10 +367,20 @@ public sealed partial class CouchCoopWebSocketConnection
 
         // A close can arrive just after readiness. Do not reply to a tab that is already gone;
         // teardown below owns its slot release.
+        if (cancellationToken.IsCancellationRequested && CouchCoopMod.EngineAvailable)
+        {
+            Custom.PlayerDiagnosticsLog.RecordEvent("join_failed", "warn",
+                $"玩家加入未完成即断开连接：{join.Name ?? "未知"}", "socket closed during join",
+                new Dictionary<string, object?> { ["playerName"] = join.Name, ["reasonCode"] = "socket-closed-during-join" });
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
         if (joinRejection is not null)
         {
+            if (CouchCoopMod.EngineAvailable)
+                Custom.PlayerDiagnosticsLog.RecordJoinFailure(
+                    join.Name, joinRejection, joinRejectionDetail,
+                    new Dictionary<string, object?> { ["sessionId"] = session.Id.ToString("N"), ["attemptId"] = connectionAttemptId });
             ConnectionRegistry.Shared.Fail(session.Id, joinRejection,
                 "The game could not complete the connection.", "Try reconnecting this device.", joinRejectionDetail);
         }

@@ -247,5 +247,26 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 [RenderStreamRelay.cs](src/CouchCoop.Mod/Server/RenderStreamRelay.cs)、
 [SeatMemoryHygiene.cs](src/CouchCoop.Mod/Custom/SeatMemoryHygiene.cs)。
 
+### 玩家加入/新渲染器/网络关联自动诊断记录
+
+- 新增 `PlayerDiagnosticsLog`（位于 `Custom/`，主程序集单一实例）：自动记录玩家加入失败（服务端 `joinRejection`
+  各错误码、加入中 socket 断开、并发重复 join、面板 30 秒慢加载警告、其余连接 `Fail` 错误码）、新渲染器停止
+  （座位 `RenderStreamSwap` 进入 `failed` 与捕获异常结束 `StreamEnded`、浏览器 `client-view-error` 渲染失败，以及浏览器
+  新渲染器上下文 `stopped` 变化时经 `client-diag` 消息上报的停止原因）。
+- 房主进程每 10 秒（`COUCHCOOP_NET_TIMELINE_INTERVAL_MS` 可调，3–120s）把内存中的网络状态写进 `timeline-YYYY-MM-DD.jsonl`
+  （各设备 RTT、未应答计数、收发 KiB/s、在线浏览器数与连接各阶段计数、工作集内存），不读取游戏场景树。
+- 每次事件写 `incidents-YYYY-MM-DD.jsonl` 且自带事发前最近 30 条网络历史；对加入失败、非主动渲染器停止等重要事故额外生成
+  `incident-*.md` 中文报告（含网络时间线表格与常见原因说明）。`.md` 同类 30 秒节流、最多保留 200 份；日志保留 14 天。
+- 默认输出目录为 `%APPDATA%\SlayTheSpire2\couch-coop\player-diagnostics`（可用 `COUCHCOOP_PLAYER_DIAGNOSTICS_DIR` 覆盖；
+  公开代码不含个人绝对路径，本机通过目录联接指向工作区的“玩家连入报错”文件夹）。文件 I/O 在后台队列执行、失败只节流告警。
+
+代表提交：`PENDING_FEATURE_COMMIT`。
+源码入口：[PlayerDiagnosticsLog.cs](src/CouchCoop.Mod/Custom/PlayerDiagnosticsLog.cs)、
+[CouchCoopWebSocketConnection.Join.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Join.cs)、
+[CouchCoopWebSocketConnection.Receive.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Receive.cs)、
+[ConnectionRegistry.cs](src/CouchCoop.Mod/Connections/ConnectionRegistry.cs)、
+[RenderStreamSwap.cs](src/CouchCoop.Mod/Session/RenderStreamSwap.cs)、
+[mirrorClient.ts](frontend/src/mirror/mirrorClient.ts)、[useMirrorRenderer.ts](frontend/src/mirror/mirrorApp/useMirrorRenderer.ts)。
+
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。

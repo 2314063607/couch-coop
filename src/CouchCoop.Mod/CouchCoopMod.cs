@@ -424,6 +424,7 @@ public static class CouchCoopMod
                 generation => Session.HeadlessGameContinuity.RequestRejoin(generation));
             if (IsHeadlessClient)
                 TryFeature("seat-memory-hygiene", () => Custom.SeatMemoryHygiene.Attach(_runtime));
+            TryFeature("player-diagnostics", () => Custom.PlayerDiagnosticsLog.Attach());
             if (SeatLatProbe.Enabled)
                 GameDeferred.Post(() => TryFeature("latency-probe", SeatLatProbe.Install));
             if (!IsHeadlessClient) GameSeatLoadedMods.ScheduleCapture();

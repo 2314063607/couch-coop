@@ -125,6 +125,10 @@ public sealed partial class CouchCoopWebSocketConnection
                         //  - JoinRejection: the name isn't servable → client shows the picker with a message.
                         if (!TryStartJoin(session, join, cancellationToken))
                         {
+                            if (CouchCoopMod.EngineAvailable)
+                                Custom.PlayerDiagnosticsLog.RecordJoinFailure(join.Name, "join-already-in-progress",
+                                    "A join is already in progress on this socket.",
+                                    new Dictionary<string, object?> { ["sessionId"] = session.Id.ToString("N") });
                             var requestId = string.IsNullOrWhiteSpace(join.RequestId) ? null : join.RequestId;
                             await SendResultAsync(InvalidMessage(requestId, "A join is already in progress.")).ConfigureAwait(false);
                         }
@@ -150,6 +154,33 @@ public sealed partial class CouchCoopWebSocketConnection
                     var detail = document.RootElement.TryGetProperty("detail", out var detailElement)
                         && detailElement.ValueKind == JsonValueKind.String ? detailElement.GetString() : null;
                     ConnectionRegistry.Shared.ClientViewError(session.Id, attemptId, code, detail);
+                    if (CouchCoopMod.EngineAvailable)
+                    {
+                        if (string.Equals(code, "browser-render-failed", StringComparison.Ordinal))
+                            Custom.PlayerDiagnosticsLog.RecordRendererStopped("browser-view", "failed", detail ?? code);
+                        else
+                            Custom.PlayerDiagnosticsLog.RecordEvent("connection_failed", "warn",
+                                $"浏览器视图连接异常：{code ?? "unknown"}", detail,
+                                new Dictionary<string, object?> { ["reasonCode"] = code ?? "browser-view-error" });
+                    }
+                    continue;
+                }
+
+                if (string.Equals(type, "client-diag", StringComparison.Ordinal))
+                {
+                    if (CouchCoopMod.EngineAvailable)
+                    {
+                        var kind = document.RootElement.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+                            ? kEl.GetString() : null;
+                        var diagDetail = document.RootElement.TryGetProperty("detail", out var dEl) && dEl.ValueKind == JsonValueKind.String
+                            ? dEl.GetString() : null;
+                        kind = string.IsNullOrWhiteSpace(kind) ? "unknown" : kind.Length > 64 ? kind[..64] : kind;
+                        if (diagDetail is { Length: > 2048 }) diagDetail = diagDetail[..2048];
+                        if (kind is "stream-stopped" or "status:failed" or "auto-retry-exhausted")
+                            Custom.PlayerDiagnosticsLog.RecordRendererStopped("browser-stream", kind, diagDetail);
+                        else
+                            Custom.PlayerDiagnosticsLog.RecordEvent("client_diag", "info", $"浏览器诊断：{kind}", diagDetail);
+                    }
                     continue;
                 }
 

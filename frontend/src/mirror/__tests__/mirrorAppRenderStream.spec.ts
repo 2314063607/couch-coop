@@ -780,9 +780,10 @@ describe("MirrorApp — the new renderer's stream branch", () => {
     expect(renderStreamContext.stopped).toBe("host-error: capture stopped");
     expect(fake.clients[0].disposed).toBe(true);
     expect(app!.find('[data-testid="render-stream-stage"]').exists()).toBe(false);
-    expect(seat.sent.map((m) => m.type)).toEqual(["settings", "watch"]);
+    expect(seat.sent.map((m) => m.type)).toEqual(["settings", "client-diag", "watch"]);
     expect(seat.sent[0]).toMatchObject({ ...HEADLESS_FREEZES, staticBg: true });
-    expect(seat.sent[1]).toEqual({ type: "watch", on: true });
+    expect(seat.sent[1]).toMatchObject({ type: "client-diag", kind: "stream-stopped", detail: "host-error: capture stopped" });
+    expect(seat.sent[2]).toEqual({ type: "watch", on: true });
     expect(host.ofType("settings")).toEqual([{ type: "settings", requestId: expect.any(String), staticBg: true }]);
     expect(host.ofType("watch")).toEqual([]);
   });

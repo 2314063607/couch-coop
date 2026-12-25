@@ -338,6 +338,8 @@ internal sealed class RenderStreamSwap : IDisposable
         _dormant = true;
         // The capture bounds disarm reasons to 64 characters; keep the full failure for the page.
         Disarm("stream-ended", reason);
+        if (CouchCoopMod.EngineAvailable)
+            CouchCoop.Mod.Custom.PlayerDiagnosticsLog.RecordRendererStopped("render-stream-capture", "ended", reason);
     }
 
     private void Disarm(string reason, string? failure = null)
@@ -435,10 +437,13 @@ internal sealed class RenderStreamSwap : IDisposable
 
     private void Change(string state, string? reason = null)
     {
+        var previous = State;
         State = state;
         Reason = reason;
         CouchCoopHeadlessVisualSuspender.SetRenderStreamViewerActive(WantingPages.Length > 0);
         _onChanged();
+        if (CouchCoopMod.EngineAvailable && state == "failed" && previous != "failed")
+            CouchCoop.Mod.Custom.PlayerDiagnosticsLog.RecordRendererStopped("render-stream-swap", state, reason);
     }
 
     public void Dispose()

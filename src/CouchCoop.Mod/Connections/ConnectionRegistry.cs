@@ -264,12 +264,22 @@ public sealed class ConnectionRegistry
 
     public void Fail(Guid id, string code, string summary, string action, string? detail = null)
     {
+        var cleanCode = Clean(code, 96) ?? "connection-failed";
+        var recorded = false;
         lock (_gate)
         {
             if (_clients.TryGetValue(id, out var entry))
-                FailLocked(entry, new(Clean(code, 96) ?? "connection-failed", Clean(summary, 1024) ?? "Connection failed.",
+            {
+                FailLocked(entry, new(cleanCode, Clean(summary, 1024) ?? "Connection failed.",
                     Clean(action, 1024) ?? "Copy this report.", Clean(detail, 8192)));
+                recorded = true;
+            }
         }
+        // Join rejections are already recorded by the join handler; record other failure codes here.
+        if (recorded && CouchCoopMod.EngineAvailable
+            && code is not ("spawn-failed" or "no-free-instance" or "not-a-session-player" or "seat-unavailable" or "join-failed"))
+            Custom.PlayerDiagnosticsLog.RecordEvent("connection_failed", "error", summary, detail,
+                new Dictionary<string, object?> { ["reasonCode"] = cleanCode, ["sessionId"] = id.ToString("N") });
     }
 
     /// <summary>
@@ -374,17 +384,25 @@ public sealed class ConnectionRegistry
 
     public void NoticeSlowView(Guid id)
     {
+        string? displayName = null;
+        long elapsedMs = 0;
         lock (_gate)
         {
             if (!_clients.TryGetValue(id, out var entry) || entry.Stage != ConnectionStage.LoadingView || entry.SlowNotice) return;
-            if (Elapsed(entry.StageStartedTicks) < 30_000) return;
+            elapsedMs = Elapsed(entry.StageStartedTicks);
+            if (elapsedMs < 30_000) return;
             entry.SlowNotice = true;
-            Trace(entry, $"{entry.Stage}: {Elapsed(entry.StageStartedTicks)} ms");
+            displayName = entry.DisplayName;
+            Trace(entry, $"{entry.Stage}: {elapsedMs} ms");
             entry.Issue = TimedIssue(entry, new("browser-view-slow", "Still waiting for the browser to display the game.",
                 "Keep the browser tab open. Reload it if loading does not finish.", null, IsWarning: true), ConnectionIssueOutcome.Waiting);
             SaveIssue(entry);
             Changed();
         }
+        if (CouchCoopMod.EngineAvailable)
+            Custom.PlayerDiagnosticsLog.RecordJoinFailure(displayName, "browser-view-slow",
+                $"View did not display within {elapsedMs} ms.",
+                new Dictionary<string, object?> { ["sessionId"] = id.ToString("N"), ["elapsedMs"] = elapsedMs });
     }
 
     /// <summary>Records a slow-view warning when this attempt has actually spent 30 seconds loading.</summary>

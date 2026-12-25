@@ -89,6 +89,12 @@ if (args is ["custom-prewarm", ..])
     return;
 }
 
+if (args is ["player-diagnostics", ..])
+{
+    await PlayerDiagnosticsTests.RunAsync();
+    return;
+}
+
 if (args is ["custom-conn-panel", ..])
 {
     ConnectionRegistryTests.Run();
@@ -103,6 +109,7 @@ if (args is ["custom-conn-panel", ..])
     await SupersededConnectionRetireTests.RunAsync();
     await CustomCompressionTests.RunAsync();
     await CustomStreamRelayCacheTests.RunAsync();
+    await PlayerDiagnosticsTests.RunAsync();
     Console.WriteLine("custom-conn-panel tests passed");
     return;
 }

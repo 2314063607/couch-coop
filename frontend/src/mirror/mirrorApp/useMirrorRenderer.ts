@@ -200,7 +200,10 @@ export function useMirrorRenderer(options: {
     const attempt = stageAttempt.value;
     return defineAsyncComponent(() => loadRenderStreamStage(attempt));
   });
-  watch(() => renderStreamContext.stopped, (stopped) => { if (stopped === null) stageAttempt.value += 1; });
+  watch(() => renderStreamContext.stopped, (stopped) => {
+    if (stopped === null) stageAttempt.value += 1;
+    else options.activeClient.sendClientDiagnostic?.("stream-stopped", stopped);
+  });
   // The stream's endpoint and core, while it is available. `core` is the served wasm (renderStreamCore.ts).
   const { core: renderStreamCore, textureTranscoder } = renderStreamCoreConfig();
   const renderStreamEndpoint = computed(() => {

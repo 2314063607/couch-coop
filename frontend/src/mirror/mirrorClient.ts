@@ -270,6 +270,7 @@ export interface MirrorClient {
   sendSceneAck(): void;
   sendClientFramePresented(attemptId: string): void;
   sendClientViewError(attemptId: string, error: unknown, code?: "browser-render-failed" | "browser-transport-lost"): void;
+  sendClientDiagnostic(kind: string, detail?: string): void;
   // The bounded resource census (see @/mirror/clientVitals for what it carries and why). Throttled HERE rather
   // than only at the caller, because the reason this exists is a page already short of memory: the guard has to
   // hold even if some future caller drives it from a frame callback. Returns whether it actually sent, which is
@@ -430,6 +431,7 @@ export function connectMirrorClient(options: {
     sendSceneAck,
     sendClientFramePresented,
     sendClientViewError,
+    sendClientDiagnostic,
     sendClientVitals,
     sendJoin,
     requestSession,
@@ -858,6 +860,19 @@ export function connectMirrorClient(options: {
     sendConnectionReceipt(attemptId, {
       type: "client-view-error", code: code ?? "browser-render-failed", detail: detail.slice(0, 2048)
     });
+  }
+
+  function sendClientDiagnostic(kind: string, detail?: string): void {
+    if (closed || socket.readyState !== WebSocketCtor.OPEN) return;
+    try {
+      socket.send(JSON.stringify({
+        type: "client-diag",
+        kind: kind.slice(0, 64),
+        ...(detail ? { detail: detail.slice(0, 2048) } : {})
+      }));
+    } catch {
+      // Diagnostics are best-effort and never block rendering or joining.
+    }
   }
 
   // The census cadence. Slow on purpose: its value is "what was this page holding shortly before it died", and a
