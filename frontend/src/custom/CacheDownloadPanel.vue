@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, type CachePersistenceState } from "./assetCache";
+import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, subscribeCacheStats, type CachePersistenceState } from "./assetCache";
 import { beginManualPrecache, endManualPrecache, loadCatalog, precache, type CacheRenderer } from "./precache";
 const status = ref("");
 const busy = ref(false);
@@ -9,6 +9,7 @@ const persistence = ref<CachePersistenceState | "checking">("checking");
 const confirmingClear = ref(false);
 const clearing = ref(false);
 let stop: AbortController | undefined;
+let stopStats: (() => void) | undefined;
 const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
 const persistenceMessage = computed(() => persistence.value === "persistent"
   ? "网页资源缓存已启用持久存储保护。"
@@ -62,10 +63,11 @@ async function clearCache(): Promise<void> {
   } finally { clearing.value = false; }
 }
 onMounted(() => {
+  stopStats = subscribeCacheStats(stats => { stored.value = stats.bytes; });
   void cacheStats().then(value => { stored.value = value.bytes; }).catch(() => { stored.value = 0; });
   void cachePersistenceState().then(value => { if (persistence.value === "checking") persistence.value = value; });
 });
-onUnmounted(() => stop?.abort());
+onUnmounted(() => { stopStats?.(); stop?.abort(); });
 </script>
 <template>
   <div class="cache-download" data-testid="join-cache-download">

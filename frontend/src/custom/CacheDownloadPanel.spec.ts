@@ -1,4 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CacheDownloadPanel from "./CacheDownloadPanel.vue";
 
@@ -7,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   cachePersistenceState: vi.fn(),
   requestCachePersistence: vi.fn(),
   clearAssetCache: vi.fn(),
+  subscribeCacheStats: vi.fn(),
   loadCatalog: vi.fn(),
   precache: vi.fn()
 }));
@@ -17,7 +19,8 @@ vi.mock("./assetCache", () => ({
   cacheStats: mocks.cacheStats,
   cachePersistenceState: mocks.cachePersistenceState,
   requestCachePersistence: mocks.requestCachePersistence,
-  clearAssetCache: mocks.clearAssetCache
+  clearAssetCache: mocks.clearAssetCache,
+  subscribeCacheStats: mocks.subscribeCacheStats
 }));
 vi.mock("./precache", () => ({ loadCatalog: mocks.loadCatalog, precache: mocks.precache,
   beginManualPrecache: () => {}, endManualPrecache: () => {} }));
@@ -28,6 +31,7 @@ beforeEach(() => {
   mocks.cachePersistenceState.mockResolvedValue("persistent");
   mocks.requestCachePersistence.mockResolvedValue("persistent");
   mocks.clearAssetCache.mockResolvedValue(undefined);
+  mocks.subscribeCacheStats.mockReturnValue(() => {});
   mocks.loadCatalog.mockResolvedValue({ scope: "host-cached-stream-resources",
     items: [{ url: "/custom/cache/stream/a", key: "sha256/a", bytes: 4 }], totalBytes: 4 });
   mocks.precache.mockResolvedValue(undefined);
@@ -40,6 +44,17 @@ describe("CacheDownloadPanel", () => {
     expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 5 GiB");
     expect(wrapper.get('[data-testid="cache-persistence"]').text()).toContain("已启用持久存储保护");
     expect(wrapper.get('[data-testid="clear-cache"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("updates the displayed cache size when background predownloads add entries", async () => {
+    let notify: ((stats: { bytes: number; count: number }) => void) | undefined;
+    mocks.subscribeCacheStats.mockImplementation((listener: typeof notify) => { notify = listener; return () => {}; });
+    const wrapper = mount(CacheDownloadPanel);
+    await flushPromises();
+    notify?.({ bytes: 50 * 1048576, count: 5 });
+    await nextTick();
+    expect(wrapper.text()).toContain("网页缓存 50.0 MiB / 5 GiB");
+    wrapper.unmount();
   });
 
   it("requests persistent storage when a predownload starts", async () => {

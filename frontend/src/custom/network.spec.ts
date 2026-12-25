@@ -13,6 +13,7 @@ vi.mock("./assetCache", async importOriginal => {
 import {
   getMeasuredRttMs,
   installNetwork,
+  isRealtimeSyncMessage,
   NETWORK_RETRY_BASE_DELAY_MS,
   subscribeRealtimeActivity
 } from "./network";
@@ -213,6 +214,27 @@ describe("subscribeRealtimeActivity", () => {
     } finally {
       unsubscribeFirst();
       unsubscribeSecond();
+    }
+  });
+
+  it("ignores keepalive and telemetry envelopes but still reports scene/stream work", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeRealtimeActivity(listener);
+    try {
+      const socket = new WebSocket("ws://host/seat");
+      for (const type of ["ping", "pong", "network-report", "client-vitals", "client-diag", "host-access", "session"]) {
+        expect(isRealtimeSyncMessage(JSON.stringify({ type, seq: 1 }))).toBe(false);
+        socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, seq: 1 }) }));
+      }
+      expect(listener).not.toHaveBeenCalled();
+
+      socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "scene-delta", nodes: [] }) }));
+      socket.dispatchEvent(new MessageEvent("message", { data: new ArrayBuffer(8) }));
+      socket.dispatchEvent(new MessageEvent("message", { data: "not-json" }));
+      expect(listener).toHaveBeenCalledTimes(3);
+      expect(isRealtimeSyncMessage(" ")).toBe(false);
+    } finally {
+      unsubscribe();
     }
   });
 

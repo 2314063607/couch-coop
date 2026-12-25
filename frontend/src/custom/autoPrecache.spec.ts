@@ -48,7 +48,7 @@ describe("auto background predownload", () => {
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it("packs small batches within the 2-item / 512 KiB budgets and skips oversized items", () => {
+  it("packs small batches within the 2-item / 512 KiB budgets and falls back to one large item", () => {
     expect(AUTO_BATCH_MAX_ITEMS).toBe(2);
     expect(AUTO_BATCH_MAX_BYTES).toBe(512 * 1024);
     expect(AUTO_QUIET_MS).toBe(4_000);
@@ -61,11 +61,14 @@ describe("auto background predownload", () => {
     expect(batch.map(i => i.key)).toEqual(["a", "b"]);
     expect(batch.reduce((sum, i) => sum + i.bytes, 0)).toBeLessThanOrEqual(AUTO_BATCH_MAX_BYTES);
 
-    // Oversized single item is skipped while later small items still fit the byte budget.
+    // Oversized items are skipped while later small items still fit the byte budget.
     expect(pickAutoBatch([item("big", 300 * KiB), item("bigger", 300 * KiB), item("ok", 200 * KiB)], 5)
       .map(i => i.key)).toEqual(["big", "ok"]);
     expect(pickAutoBatch([item("exact", 512 * KiB)]).map(i => i.key)).toEqual(["exact"]);
-    expect(pickAutoBatch([item("only-big", 512 * KiB + 1)])).toEqual([]);
+    // Once only large items remain, the cap no longer drops them: take the smallest as a one-item batch.
+    expect(pickAutoBatch([item("only-big", 512 * KiB + 1)]).map(i => i.key)).toEqual(["only-big"]);
+    expect(pickAutoBatch([item("large-b", 2 * 1024 * KiB), item("large-a", 600 * KiB)])
+      .map(i => i.key)).toEqual(["large-a"]);
   });
 
   it("prefetches missing items in quiet windows with pin:false and small batches", async () => {
@@ -113,28 +116,42 @@ describe("auto background predownload", () => {
     } finally { stop(); }
   });
 
-  it("stops quietly when only items above the per-batch byte cap remain missing", async () => {
-    const loadCatalog = vi.fn(catalogOf([item("huge", AUTO_BATCH_MAX_BYTES + 1)]));
-    const precache = vi.fn();
+  it("drains items above the small-batch byte cap and loads the catalog only once per idle run", async () => {
+    const items = [
+      item("huge-a", AUTO_BATCH_MAX_BYTES + 1),
+      item("huge-b", 2 * 1024 * KiB),
+      item("huge-c", 700 * KiB)
+    ];
+    const stored = new Set<string>();
+    const loadCatalog = vi.fn(catalogOf(items));
+    const precache = vi.fn(async (catalog: { items: { key: string; bytes: number }[]; totalBytes: number }) => {
+      for (const entry of catalog.items) stored.add(entry.key);
+      return { items: catalog.items.length, bytes: catalog.items.reduce((sum, entry) => sum + entry.bytes, 0),
+        totalItems: catalog.items.length, totalBytes: catalog.totalBytes, partial: false };
+    });
     const activity = activityHarness();
     const stop = installAutoPrecache({
       loadCatalog: loadCatalog as never,
       precache: precache as never,
-      hasAsset: async () => false,
+      hasAsset: async key => stored.has(key),
       isManualRunning: () => false,
       persist: vi.fn(async () => true),
       subscribeActivity: activity.subscribe,
       getMeasuredRttMs: () => null
     });
     try {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(AUTO_QUIET_MS);
       await flushMicrotasks();
-      expect(precache).not.toHaveBeenCalled();
-      expect(loadCatalog).toHaveBeenCalledTimes(2); // classic + stream once, no spin
+      for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(1); await flushMicrotasks(); }
+      expect(precache).toHaveBeenCalledTimes(3);
+      expect(precache.mock.calls.map(call => (call[0] as { items: { key: string }[] }).items.map(i => i.key)))
+        .toEqual([["huge-a"], ["huge-c"], ["huge-b"]]);
+      expect(stored.size).toBe(3);
+      expect(loadCatalog).toHaveBeenCalledTimes(2); // classic + stream once for the whole idle drain
 
       activity.emit();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(precache).not.toHaveBeenCalled();
+      expect(precache).toHaveBeenCalledTimes(3);
       expect(loadCatalog).toHaveBeenCalledTimes(2);
     } finally { stop(); }
   });

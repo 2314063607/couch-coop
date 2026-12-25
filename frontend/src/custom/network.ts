@@ -6,6 +6,12 @@ export const NETWORK_RETRY_BASE_DELAY_MS = 200;
 export const NETWORK_RETRY_MAX_DELAY_MS = 800;
 
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+// Keepalive and telemetry envelopes share the seat socket but carry no scene/stream work. Treating
+// them as realtime activity makes the 4 s auto-precache quiet window unreachable (the 5 s RTT ping
+// alone resets it forever); only actual sync payloads should yield the idle download slot.
+const NON_SYNC_MESSAGE_TYPES = new Set([
+  "ping", "pong", "network-report", "client-vitals", "client-diag", "host-access", "session"
+]);
 
 const realtimeListeners = new Set<() => void>();
 const pendingPings = new Map<number, number>();
@@ -51,6 +57,20 @@ function observePongRtt(data: unknown): void {
       if (rtt >= 0 && rtt < 30_000) lastMeasuredRttMs = rtt;
     }
   } catch { /* Ignore non-JSON control payloads. */ }
+}
+
+/** True for scene/stream work on a realtime socket; false for keepalive and telemetry envelopes. */
+export function isRealtimeSyncMessage(data: unknown): boolean {
+  if (typeof data !== "string") return true;
+  const text = data.trim();
+  if (!text) return false;
+  if (text.length <= 512 && text.startsWith("{")) {
+    try {
+      const type = (JSON.parse(text) as { type?: unknown }).type;
+      if (typeof type === "string" && NON_SYNC_MESSAGE_TYPES.has(type)) return false;
+    } catch { /* Not an envelope; a malformed payload still counts as realtime work. */ }
+  }
+  return true;
 }
 
 export function installNetwork(report: (delta: TrafficDelta) => void): void {
@@ -190,22 +210,25 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
     return waitForShared(key, shared, request.signal);
   };
   const NativeSocket = globalThis.WebSocket;
-  globalThis.WebSocket = class extends NativeSocket {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols);
-      this.addEventListener("message", event => {
-        report({ received: size(event.data) });
-        observePongRtt(event.data);
-        notifyRealtimeActivity();
-      });
-      this.addEventListener("open", () => { if (this.extensions.includes("permessage-deflate")) report({ compressed: 1 }); });
-    }
-    override send(data: string | Blob | BufferSource): void {
-      super.send(data);
-      report({ sent: size(data) });
-      trackSentPing(data);
-    }
-  };
+  // Workers can install the fetch/IndexedDB cache wrapper without a WebSocket implementation.
+  if (typeof NativeSocket === "function") {
+    globalThis.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", event => {
+          report({ received: size(event.data) });
+          observePongRtt(event.data);
+          if (isRealtimeSyncMessage(event.data)) notifyRealtimeActivity();
+        });
+        this.addEventListener("open", () => { if (this.extensions.includes("permessage-deflate")) report({ compressed: 1 }); });
+      }
+      override send(data: string | Blob | BufferSource): void {
+        super.send(data);
+        report({ sent: size(data) });
+        trackSentPing(data);
+      }
+    };
+  }
   if (typeof PerformanceObserver !== "undefined") {
     new PerformanceObserver(list => {
       for (const entry of list.getEntries() as PerformanceResourceTiming[]) {

@@ -200,6 +200,11 @@ const target = computed<BrowserStaticBackgroundDescriptor | null>(() => {
 
 // What IS displayed (committed post-decode). The old value survives a pending decode — no flash.
 const shownUrl = ref<string | null>(null);
+// decodeStill() resolves cacheable stills through IndexedDB into a blob URL before decode; bind that
+// resolved URL so the visible <img> does not issue a native raw-URL request after the cached decode.
+const shownDisplayUrl = computed(() => shownUrl.value === null
+  ? null
+  : peekCachedImageBlobUrl(shownUrl.value) ?? shownUrl.value);
 const shownScenePath = ref<string | null>(null);
 // Monotonic token: a target that changes mid-decode orphans the older decode's commit.
 let pendingToken = 0;
@@ -412,10 +417,10 @@ const imgStyle = computed(() => ({
 
 <template>
   <img
-    v-if="shownUrl && !usesStageTexture"
+    v-if="shownDisplayUrl && !usesStageTexture"
     class="mirror-static-bg"
     data-testid="mirror-static-bg-image"
-    :src="shownUrl"
+    :src="shownDisplayUrl"
     :style="imgStyle"
     alt=""
     decoding="sync"

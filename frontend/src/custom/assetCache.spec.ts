@@ -132,6 +132,15 @@ describe("cache retention", () => {
     expect(await cache.readAsset("game")).toBeUndefined();
   });
 
+  it("pins an existing entry when readAsset requests pin with touch:false", async () => {
+    await cache.writeAsset("old", resource(4, 1), true, false, 8);
+    expect(await cache.readAsset("old", { pin: true, touch: false })).toBeDefined();
+    // The entry is now pinned: an unpinned gameplay write must not evict it.
+    await cache.writeAsset("game", resource(6, 2), false, false, 8);
+    expect(await cache.readAsset("old")).toBeDefined();
+    expect(await cache.readAsset("game")).toBeUndefined();
+  });
+
   it("lets a later predownload replace an older pinned resource when capacity requires it", async () => {
     await cache.writeAsset("old-pack", resource(10, 1), true, true, 16);
     await cache.writeAsset("new-pack", resource(8, 2), true, true, 16);

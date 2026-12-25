@@ -311,13 +311,19 @@ written to disk.
   during normal play and are served from it on later visits without re-downloading. Responses marked `no-store` or
   `X-Spine-Degraded` are never stored, so a temporary degraded stand-in cannot be pinned as the real animation.
 - In addition to the manual predownload buttons on the join picker, a page-lifetime background task downloads
-  catalog items in small unpinned batches (at most 2 items / 512 KiB) during network quiet windows. It yields
-  immediately (aborting the in-flight batch with a 6 s cooldown) when WebSocket or other non-prefetch traffic arrives,
-  pauses when the passively measured ping RTT exceeds 120 ms, and also pauses on offline, hidden tab, `saveData` or 2G
-  connections, and while a manual predownload is running. It never sends its own ping probes.
+  catalog items during network quiet windows. It packs up to 2 items / 512 KiB per small batch; when only larger
+  items remain it takes the smallest one as a single-item batch (the byte cap is a pacing budget, not a filter).
+  A quiet drain loads the catalogs once, writes unpinned entries continuously, and retries failures with backoff.
+  Keepalive and telemetry envelopes (`ping`, `pong`, `network-report`, vitals, host-access, session) do not reset
+  the quiet window; real scene/stream WebSocket payloads and non-prefetch cache misses still abort the in-flight
+  batch with a 6 s cooldown. It pauses when the passively measured ping RTT exceeds 120 ms, on offline, hidden tab,
+  `saveData` or 2G connections, and while a manual predownload is running. It never sends its own ping probes.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.
+- The atlas bake worker and tunneled render-stream transports use the same IndexedDB-backed fetch path. A decoded
+  static background binds the `<img>` to its cached blob URL, and the join picker updates its cache-size label when
+  background predownloads grow the store.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
   embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME

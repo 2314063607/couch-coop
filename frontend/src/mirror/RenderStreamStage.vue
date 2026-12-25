@@ -575,7 +575,7 @@ function connectClient(
       // Worker receivers reject a custom `transport` (worker-client.ts), so only main-thread receivers take
       // the IndexedDB-cached carrier; tunnel transports and recorder sessions stay on their own paths.
       transport: globalThis.__couchCoopTunnel
-        ? createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel)
+        ? withRenderStreamResourceCache(createTunnelRenderStreamTransport(globalThis.__couchCoopTunnel))
         : !recorder && !createWorker
           ? withRenderStreamResourceCache(carrierTransport(mirrorSettings.renderStreamCarrier, {
             fetchInWorker: false,

@@ -90,8 +90,16 @@
 //
 // Instantiated by atlasBakePool.ts through Vite's worker-URL form:
 //   new Worker(new URL("./atlasBakeWorker.ts", import.meta.url), { type: "module" })
-// so this file is emitted as its own chunk. It imports nothing on purpose — a worker chunk that pulled in the
-// renderer would ship (and parse) the whole mirror a second time per worker.
+// so this file is emitted as its own chunk. It imports only the small fetch/IndexedDB cache wrapper (never the
+// renderer) — a worker that pulled in the mirror would ship and parse it a second time per worker.
+
+import { installNetwork } from "@/custom/network";
+
+// The atlas page GET must share the main thread's persistent asset cache: force-cache only reaches the
+// browser's HTTP cache, which a phone may evict independently. Installing before any job arrives makes
+// decodePage's fetch a local IndexedDB hit on the second play and writes back on the first miss.
+// jsdom specs import this module in the page realm; only a real dedicated worker (no window) installs it.
+if (typeof window === "undefined") installNetwork(() => { });
 
 // --- STRIPS: N regions of one page, composed into ONE image ------------------------------------------
 //

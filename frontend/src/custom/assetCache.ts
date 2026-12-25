@@ -39,7 +39,21 @@ function canonicalSearch(url: URL): string {
 type Entry = { bytes: ArrayBuffer; type: string; used: number };
 type SizeEntry = { size: number; used: number; pinned?: boolean };
 type EvictionRow = { key: IDBValidKey; size: number; used: number; pinned: boolean };
-type Totals = { bytes: number; count: number };
+export type CacheStats = { bytes: number; count: number };
+type Totals = CacheStats;
+const statsListeners = new Set<(stats: CacheStats) => void>();
+
+/** Notified after this page's asset cache totals change, so the picker's MiB figure is not stale. */
+export function subscribeCacheStats(listener: (stats: CacheStats) => void): () => void {
+  statsListeners.add(listener);
+  return () => { statsListeners.delete(listener); };
+}
+
+function notifyCacheStats(stats: CacheStats): void {
+  for (const listener of statsListeners) {
+    try { listener(stats); } catch { /* A UI subscriber must not break a cache write. */ }
+  }
+}
 // The host's managed caches are capped at 4 GiB; leave the browser ceiling above that so a
 // predownload is not truncated before the host's own catalog ends, while the storage estimate
 // check in precache still enforces the browser's real quota.
@@ -156,7 +170,7 @@ export async function clearAssetCache(): Promise<void> {
     tx.objectStore("assets").clear();
     tx.objectStore("sizes").clear();
     tx.objectStore("meta").put({ bytes: 0, count: 0 } satisfies Totals, totalsKey);
-    tx.oncomplete = () => resolve();
+    tx.oncomplete = () => { resolve(); notifyCacheStats({ bytes: 0, count: 0 }); };
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("无法清空网页资源缓存"));
   });
   lastUsed = 0;
@@ -175,8 +189,11 @@ export async function readAsset(key: string, options: { pin?: boolean; touch?: b
       const ready = () => {
         if (--pending) return;
         if (!entry) return;
-        const pinned = options.pin === true || size?.pinned === true;
-        if (options.touch === false && (!options.pin || pinned)) return;
+        const alreadyPinned = size?.pinned === true;
+        const pinned = options.pin === true || alreadyPinned;
+        // `touch:false` suppresses the recency write, not an explicit pin request. Returning early
+        // whenever options.pin was set also skipped pinning an existing unpinned entry.
+        if (options.touch === false && (!options.pin || alreadyPinned)) return;
         // Rewriting only the small metadata row touches recency without cloning the resource bytes.
         tx.objectStore("sizes").put({ size: entry.bytes.byteLength, used: nextUsed(),
           pinned } satisfies SizeEntry, key);
@@ -231,6 +248,7 @@ export async function writeAsset(key: string, entry: Entry, strict = false, pin 
       const sizes = tx.objectStore("sizes");
       const meta = tx.objectStore("meta");
       let failure: Error | undefined;
+      let committedTotals: Totals | undefined;
       let totals: Totals | undefined;
       let existing: SizeEntry | undefined;
       let pending = 2;
@@ -245,8 +263,9 @@ export async function writeAsset(key: string, entry: Entry, strict = false, pin 
           const used = nextUsed(entry.used);
           store.put({ ...entry, used }, key);
           sizes.put({ size: entry.bytes.byteLength, used, pinned: effectivePin } satisfies SizeEntry, key);
-          meta.put({ bytes: exactBaseBytes - evictedBytes + entry.bytes.byteLength,
-            count: exactBaseCount - evictedCount + 1 } satisfies Totals, totalsKey);
+          committedTotals = { bytes: exactBaseBytes - evictedBytes + entry.bytes.byteLength,
+            count: exactBaseCount - evictedCount + 1 };
+          meta.put(committedTotals, totalsKey);
         };
         if (totals && baseBytes + entry.bytes.byteLength <= limit) {
           commit([], 0, 0, baseBytes, baseCount);
@@ -285,7 +304,7 @@ export async function writeAsset(key: string, entry: Entry, strict = false, pin 
       const existingRequest = sizes.get(key);
       existingRequest.onsuccess = () => { existing = existingRequest.result as SizeEntry | undefined; ready(); };
       existingRequest.onerror = () => { failure = existingRequest.error instanceof Error ? existingRequest.error : undefined; tx.abort(); };
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => { resolve(); if (committedTotals) notifyCacheStats(committedTotals); };
       tx.onerror = tx.onabort = () => reject(failure ?? tx.error);
     });
   } catch (error) { if (strict) throw error; /* Storage denial must not stop gameplay. */ }
@@ -337,7 +356,7 @@ export async function pruneStaleVersionAssets(currentToken: string): Promise<num
         }
         row.continue();
       };
-      tx.oncomplete = () => resolve(removed);
+      tx.oncomplete = () => { resolve(removed); notifyCacheStats({ bytes: keptBytes, count: keptCount }); };
       tx.onerror = tx.onabort = () => reject(tx.error);
     });
   } catch (error) {

@@ -9,6 +9,7 @@ export const AUTO_BATCH_MAX_ITEMS = 2;
 export const AUTO_BATCH_MAX_BYTES = 512 * 1024;
 export const POST_ABORT_QUIET_MS = 6_000;
 export const AUTO_MAX_RTT_MS = 120;
+export const AUTO_MAX_FAILURE_DELAY_MS = 300_000;
 
 export type AutoPrecacheDeps = {
   loadCatalog: typeof loadCatalog;
@@ -35,6 +36,13 @@ export function pickAutoBatch(items: CatalogItem[], maxItems = AUTO_BATCH_MAX_IT
     batch.push(item);
     bytes += item.bytes;
   }
+  if (batch.length === 0 && items.length > 0) {
+    // The byte cap is a small-batch pacing budget, not a filter. Once only larger items remain,
+    // take the smallest one as a single-item batch so the directory can still reach 100%.
+    let smallest = items[0]!;
+    for (const item of items) if (item.bytes < smallest.bytes) smallest = item;
+    return [smallest];
+  }
   return batch;
 }
 
@@ -53,6 +61,10 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
   let batchAbort: AbortController | undefined;
   let running = false;
   let satisfied = false;
+  // The missing list is loaded once per idle drain instead of re-downloading both catalogs (2.7 MB)
+  // for every two items. It is cleared on a fresh idle run so host-generated additions are seen.
+  let pending: CatalogItem[] | undefined;
+  let failures = 0;
   let lastAbortAt = Number.NEGATIVE_INFINITY;
   let offline = typeof navigator !== "undefined" && navigator.onLine === false;
   let connection: { saveData?: boolean; effectiveType?: string; addEventListener?: Function; removeEventListener?: Function } | undefined;
@@ -71,6 +83,8 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     stopped || offline || isHidden() || constrainedNetwork() || deps.isManualRunning() || highRtt();
   const cooldownRemaining = (): number =>
     Math.max(0, lastAbortAt + postAbortQuietMs - Date.now());
+  const failureDelay = (): number => Math.min(AUTO_MAX_FAILURE_DELAY_MS,
+    quietMs * 2 ** Math.min(6, Math.max(0, failures - 1)));
 
   function clearTimer(): void {
     if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
@@ -105,10 +119,12 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     running = true;
     const controller = new AbortController();
     batchAbort = controller;
+    let succeeded = false;
     try {
-      const missing = await loadMissing(controller.signal);
+      if (pending === undefined) pending = await loadMissing(controller.signal);
       if (stopped || controller.signal.aborted) return;
-      const batch = pickAutoBatch(missing);
+      if (pending.length === 0) { satisfied = true; succeeded = true; return; }
+      const batch = pickAutoBatch(pending);
       if (batch.length === 0) { satisfied = true; return; }
       const firstUrl = batch[0]!.url;
       const renderer: CacheRenderer = firstUrl.startsWith("/custom/cache/stream/") ? "stream" : "classic";
@@ -116,12 +132,22 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
       // pin=false keeps the 5 GiB budget from becoming permanently locked by background fills; manual pins win.
       await deps.precache({ scope, items: batch, totalBytes: batch.reduce((sum, i) => sum + i.bytes, 0) },
         controller.signal, () => { }, { pin: false });
+      // Remove attempted keys even if a host-side 404 skipped one: it will be re-checked on a fresh
+      // idle run rather than spinning on the same batch. A successful batch immediately yields to
+      // the next timer tick (0 ms) so a quiet lobby fills continuously instead of waiting 4 s each.
+      const attempted = new Set(batch.map(item => item.key));
+      pending = pending.filter(item => !attempted.has(item.key));
+      if (pending.length === 0) satisfied = true;
+      failures = 0;
+      succeeded = true;
     } catch {
-      // Aborts (realtime traffic, hidden tab, offline, manual predownload) or transient errors retry after quiet.
+      // Aborts (realtime traffic, hidden tab, offline, manual predownload) or transient errors keep
+      // the pending queue for the next idle run and back off instead of hot-looping every 4 s.
+      failures += 1;
     } finally {
       if (batchAbort === controller) batchAbort = undefined;
       running = false;
-      if (!stopped && !satisfied) schedule(quietMs);
+      if (!stopped && !satisfied) schedule(succeeded ? 0 : failureDelay());
     }
   }
 
@@ -149,6 +175,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
       batchAbort?.abort();
     } else {
       satisfied = false;
+      pending = undefined;
       schedule(quietMs / 2);
     }
   };
@@ -170,7 +197,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
   win.addEventListener("keydown", onUserGesture, { once: true, passive: true, capture: true });
   connection?.addEventListener?.("change", onConnectionChange);
   const unsubscribeActivity = deps.subscribeActivity(onRealtimeActivity);
-  whenAssetVersion(() => { satisfied = false; schedule(quietMs); });
+  whenAssetVersion(() => { satisfied = false; pending = undefined; schedule(quietMs); });
   schedule();
 
   return () => {
