@@ -11,6 +11,7 @@ import {
   GAME_CURSOR_PRESSED_URL,
   GAME_CURSOR_ROOT_CLASS,
   GAME_CURSOR_STYLE_ID,
+  cursorFetchUrl,
   installBrowserCursor,
   type ProcessCursorImage
 } from "@/browserCursor";
@@ -93,10 +94,15 @@ describe("computeCursorCrop", () => {
 });
 
 describe("browser cursor assets", () => {
-  it("links the game favicon and preloads both game cursor resources", () => {
+  it("links the game favicon and leaves cursor preloads to versioned fetch (no unversioned hints)", () => {
     expect(indexHtml).toContain('<link rel="icon" href="/favicon.ico" />');
-    expect(indexHtml).toContain(`href="${GAME_CURSOR_DEFAULT_URL}"`);
-    expect(indexHtml).toContain(`href="${GAME_CURSOR_PRESSED_URL}"`);
+    expect(indexHtml).not.toContain(`href="${GAME_CURSOR_DEFAULT_URL}"`);
+    expect(indexHtml).not.toContain(`href="${GAME_CURSOR_PRESSED_URL}"`);
+  });
+
+  it("qualifies cursor fetch URLs with the host asset token only once known", () => {
+    expect(cursorFetchUrl(GAME_CURSOR_DEFAULT_URL, null)).toBe(GAME_CURSOR_DEFAULT_URL);
+    expect(cursorFetchUrl(GAME_CURSOR_DEFAULT_URL, "cc-abc")).toBe(`${GAME_CURSOR_DEFAULT_URL}?b=cc-abc`);
   });
 
   it("leaves the game cursor styling to the injected stylesheet, not styles.css", () => {

@@ -76,6 +76,12 @@ internal static class CustomAssetCatalogTests
             }
             File.Delete(Path.ChangeExtension(AssetDownloadCatalog.Resolve(cache.RootPath, hash)!, ".meta"));
             if (AssetDownloadCatalog.List(cache.RootPath, "test-version").Length != 0) throw new Exception("Catalog included an incomplete cache entry");
+
+            await cache.WriteAsync("model://characters/IRONCLAD/icon", [11, 12, 13], "image/png");
+            var iconItems = AssetDownloadCatalog.List(cache.RootPath, "test-version");
+            const string expectedIconRoute = "/models/characters/IRONCLAD/icon?b=test-version";
+            if (iconItems.Length != 1 || iconItems[0].Url != expectedIconRoute || iconItems[0].Key != expectedIconRoute || iconItems[0].Bytes != 3)
+                throw new Exception("Catalog did not expose the cached model icon by its versioned route and key");
             Console.WriteLine("custom asset catalog passed");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

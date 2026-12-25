@@ -1,4 +1,6 @@
 import { hostUrl, isRemoteHosted } from "@/join/hostBase";
+import { assetVersion, whenAssetVersion } from "@/join/assetVersion";
+import { resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 
 export const GAME_CURSOR_ROOT_CLASS = "game-cursor";
 export const GAME_CURSOR_STYLE_ID = "game-cursor-style";
@@ -118,6 +120,28 @@ export interface ProcessedCursor {
 
 export type ProcessCursorImage = (url: string, hotspotX: number, hotspotY: number) => Promise<ProcessedCursor>;
 
+/** Versioned cursor URL once the host token is known, or `rawUrl` unchanged on tokenless hosts. */
+export function cursorFetchUrl(rawUrl: string, version: string | null): string {
+  if (!version) return rawUrl;
+  return `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}b=${encodeURIComponent(version)}`;
+}
+
+function waitForCursorVersion(): Promise<string | null> {
+  const current = assetVersion();
+  if (current !== null) return Promise.resolve(current);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(assetVersion()), 2000);
+    whenAssetVersion(() => finish(assetVersion()));
+  });
+}
+
 function loadImage(img: HTMLImageElement): Promise<void> {
   if (typeof img.decode === "function") return img.decode();
   return new Promise((resolve, reject) => {
@@ -142,15 +166,20 @@ async function processCursorImage(
 ): Promise<ProcessedCursor> {
   const fallback: ProcessedCursor = { dataUrl: url, hotspotX: origHotspotX, hotspotY: origHotspotY };
   try {
+    // Fetch through globalThis.fetch (wrapped by network.ts) with ?b=<assetVersion> so predownloaded
+    // cursors come out of IndexedDB on weak networks instead of a native <img> HTTP request. Static
+    // <link rel="preload"> hints without ?b= cannot hit that store and are intentionally gone.
+    const requestUrl = cursorFetchUrl(url, await waitForCursorVersion());
+    const imageSrc = await resolveCachedImageBlobUrl(requestUrl);
     // CANVAS-BOUND (getImageData below), so cross-origin this needs CORS or the readback throws and the
     // cursor silently falls back to the uncropped image. Set only when remote-hosted: same-origin never
     // taints, and `crossOrigin` against a response without `Access-Control-Allow-Origin` would turn a
     // working request into a CORS failure — which is what the original comment here was guarding against.
     const img = new Image();
-    if (isRemoteHosted()) {
+    if (isRemoteHosted() && !imageSrc.startsWith("blob:")) {
       img.crossOrigin = "anonymous";
     }
-    img.src = url;
+    img.src = imageSrc;
     await loadImage(img);
 
     const width = img.naturalWidth;

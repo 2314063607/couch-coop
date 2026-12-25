@@ -324,6 +324,12 @@ written to disk.
 - The atlas bake worker and tunneled render-stream transports use the same IndexedDB-backed fetch path. A decoded
   static background binds the `<img>` to its cached blob URL, and the join picker updates its cache-size label when
   background predownloads grow the store.
+- Relayed render-stream hash GETs negotiate `Accept-Encoding: gzip` with the upstream capture hub even when the
+  browser offers `zstd`, because `StreamDownloadCache` runs below fetch decompression and decodes gzip/identity to
+  hash-verified `browser-stream/<hash>.bin` files. Browser responses still receive the upstream wire body unchanged.
+- The classic catalog also includes cached model character icon routes (`/models/characters/<id>/icon?b=...`). The
+  join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed `fetch`
+  into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
   embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME

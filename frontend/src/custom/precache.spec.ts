@@ -34,6 +34,11 @@ describe("bulk resource cache", () => {
     expect(fetcher).toHaveBeenCalledWith("/custom/cache/catalog?renderer=stream", expect.anything());
     fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [item] }));
     await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
+    const modelIcon = { ...item, url: "/models/characters/IRONCLAD/icon?b=version" };
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-resources", items: [modelIcon], totalBytes: 4 }));
+    expect((await loadCatalog(undefined, "classic")).items).toEqual([modelIcon]);
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [modelIcon], totalBytes: 4 }));
+    await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
   });
   it("rejects a stream resource with the wrong SHA-256 before caching it", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(4))));

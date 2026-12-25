@@ -45,7 +45,7 @@ internal static class RenderStreamRelay
         Task<byte[]>? responseTask = null;
         try
         {
-            await WriteAsync(upstream, header, stop.Token).ConfigureAwait(false);
+            await WriteAsync(upstream, UpstreamHeaderFor(request, header), stop.Token).ConfigureAwait(false);
             viewer = ObserveViewerAsync(browser, request.IsWebSocketUpgrade ? upstream : null, viewerStop.Token);
             responseTask = ReadHeaderAsync(upstream, stop.Token, responseTimeout ?? ResponseTimeout);
             if (await Task.WhenAny(viewer, responseTask).ConfigureAwait(false) == viewer)
@@ -164,6 +164,34 @@ internal static class RenderStreamRelay
         var builder = new StringBuilder($"{request.Method} {target} HTTP/1.1\r\n");
         foreach (var (name, value) in headers) builder.Append(name).Append(": ").Append(value).Append("\r\n");
         return Encoding.ASCII.GetBytes(builder.Append("\r\n").ToString());
+    }
+
+    // Relay capture sits below the browser's automatic Content-Encoding decode. The stream hub prefers zstd
+    // whenever the browser's Accept-Encoding offers it, while StreamDownloadCache can decode gzip/identity
+    // (and hash-verifies the identity bytes). Negotiate gzip on hash GETs so newly streamed textures actually
+    // land in the host download catalog instead of failing decode and being silently dropped.
+    internal static byte[] UpstreamHeaderFor(CouchCoopHttpRequest request, ReadOnlyMemory<byte> header)
+    {
+        if (request.IsWebSocketUpgrade || request.Method != "GET"
+            || StreamDownloadCache.RequestHash(request.Path) is null) return header.ToArray();
+        var text = Encoding.ASCII.GetString(header.Span);
+        var output = new StringBuilder();
+        var wroteAcceptEncoding = false;
+        foreach (var line in text.Split("\r\n", StringSplitOptions.None))
+        {
+            if (line.Length == 0) break;
+            if (line.StartsWith("Accept-Encoding:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (wroteAcceptEncoding) continue;
+                wroteAcceptEncoding = true;
+                output.Append("Accept-Encoding: gzip\r\n");
+                continue;
+            }
+            output.Append(line).Append("\r\n");
+        }
+        if (!wroteAcceptEncoding) output.Append("Accept-Encoding: gzip\r\n");
+        output.Append("\r\n");
+        return Encoding.ASCII.GetBytes(output.ToString());
     }
 
     private static byte[] ResponseHeader(byte[] response, int status, Dictionary<string, string> headers, string? origin)

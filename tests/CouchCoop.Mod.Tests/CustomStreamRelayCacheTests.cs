@@ -28,7 +28,37 @@ internal static class CustomStreamRelayCacheTests
                 throw new Exception("Relay retained chunk framing or compressed bytes.");
             if (!browser.Output.ToArray().AsSpan()[^chunks.Length..].SequenceEqual(chunks))
                 throw new Exception("Capture changed the forwarded wire body.");
-            Console.WriteLine("custom stream relay cache passed (chunked gzip identity, unchanged wire)");
+
+            var browserAccept = $"GET /render-stream/seat/resources/sha256/{hash} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\n";
+            var parsedBrowserAccept = await CouchCoopHttpRequest.TryReadAsync(new MemoryStream(Encoding.ASCII.GetBytes(browserAccept)), default)
+                ?? throw new Exception("Fixture request failed to parse.");
+            var negotiatedHeader = Encoding.ASCII.GetString(RenderStreamRelay.UpstreamHeaderFor(parsedBrowserAccept, Encoding.ASCII.GetBytes(browserAccept)));
+            if (!negotiatedHeader.Contains("\r\nAccept-Encoding: gzip\r\n", StringComparison.Ordinal)
+                || negotiatedHeader.Contains("zstd", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Hash GET did not negotiate gzip-only with upstream.");
+            var wsRequest = $"GET /render-stream/seat/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nAccept-Encoding: gzip, zstd\r\n\r\n";
+            var parsedWs = await CouchCoopHttpRequest.TryReadAsync(new MemoryStream(Encoding.ASCII.GetBytes(wsRequest)), default)
+                ?? throw new Exception("WebSocket fixture request failed to parse.");
+            if (!RenderStreamRelay.UpstreamHeaderFor(parsedWs, Encoding.ASCII.GetBytes(wsRequest))
+                .SequenceEqual(Encoding.ASCII.GetBytes(wsRequest)))
+                throw new Exception("WebSocket upgrade Accept-Encoding was modified.");
+
+            // An unsupported coding (e.g. zstd if a custom upstream ignored negotiation) is forwarded to the
+            // browser untouched and never saved as a bogus empty file in the host download catalog.
+            var secondIdentity = Encoding.UTF8.GetBytes("uncached-zstd-body");
+            var secondHash = Convert.ToHexStringLower(SHA256.HashData(secondIdentity));
+            var zstdBody = new byte[] { 0x28, 0xb5, 0x2f, 0xfd, 1, 2, 3, 4 };
+            var zstdResponse = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {zstdBody.Length}\r\nContent-Encoding: zstd\r\n\r\n").Concat(zstdBody).ToArray();
+            using var zstdUpstream = new FixtureStream(zstdResponse);
+            using var zstdBrowser = new FixtureStream(null);
+            var zstdRequestBytes = Encoding.ASCII.GetBytes($"GET /render-stream/seat/resources/sha256/{secondHash} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            var zstdRequest = await CouchCoopHttpRequest.TryReadAsync(new MemoryStream(zstdRequestBytes), default);
+            await RenderStreamRelay.ForwardAsync(zstdUpstream, zstdBrowser, zstdRequest!, zstdRequestBytes, default, downloadCacheRoot: root);
+            if (StreamDownloadCache.Resolve(root, secondHash) is not null)
+                throw new Exception("Unsupported zstd wire body was persisted without decoding.");
+            if (!zstdBrowser.Output.ToArray().AsSpan()[^zstdBody.Length..].SequenceEqual(zstdBody))
+                throw new Exception("zstd wire body did not reach the browser unchanged.");
+            Console.WriteLine("custom stream relay cache passed (chunked gzip identity, unchanged wire, gzip negotiation, zstd guard)");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch, watchEffect } from "vue";
 import { translate as t } from "@/i18n";
 import CacheDownloadPanel from "@/custom/CacheDownloadPanel.vue";
+import { assetKeyForUrl, resolveCachedImageBlobUrl } from "@/custom/cachedImageBlob";
 
 import type { BrowserPlayerOption } from "@/protocol/browserEnvelope";
 import type { MirrorSeatNoticeCopy } from "@/mirror/loadingState";
@@ -118,14 +119,36 @@ const rosterHeading = computed(() => {
 // 404 JSON body). Remembered per playerId so the row degrades to the plain name it had before this feature
 // instead of showing the browser's broken-image glyph — which is the one outcome worse than no icon at all.
 const iconFailures = reactive(new Set<string>());
-const characterIcon = (player: BrowserPlayerOption): string | null =>
-  iconFailures.has(player.playerId) ? null : seatCharacterIconUrl(player);
-const onIconError = (player: BrowserPlayerOption): void => void iconFailures.add(player.playerId);
-
-// Host + every MIRROR SEAT (genuine remote players are hidden — the host cannot instance a mirror for them) — the
-// shared roster filter the native JoinPanel uses too. Seats show regardless of who currently holds them, which is
-// what lets a returning device find the seat it must reclaim. Applied in BOTH picker modes (shared markup).
 const visiblePlayers = computed(() => mirrorRosterFor(props.players));
+// Versioned icon URLs resolve through fetch/IndexedDB into blob: URLs so native <img src> never issues
+// an un-cached HTTP request for bytes the predownload already stored. Unversioned URLs pass straight through.
+const iconBlobs = ref<Record<string, string>>({});
+const iconBlobFailed = reactive(new Set<string>());
+const iconBlobInFlight = new Set<string>();
+watchEffect(() => {
+  for (const player of visiblePlayers.value) {
+    if (iconFailures.has(player.playerId)) continue;
+    const url = seatCharacterIconUrl(player);
+    if (!url || assetKeyForUrl(url) === null || iconBlobs.value[url] || iconBlobInFlight.has(url) || iconBlobFailed.has(url)) continue;
+    iconBlobInFlight.add(url);
+    void resolveCachedImageBlobUrl(url).then((blobUrl) => {
+      iconBlobs.value = { ...iconBlobs.value, [url]: blobUrl };
+    }).catch(() => {
+      iconBlobFailed.add(url);
+    }).finally(() => {
+      iconBlobInFlight.delete(url);
+    });
+  }
+});
+const characterIcon = (player: BrowserPlayerOption): string | null =>
+  iconFailures.has(player.playerId)
+    ? null
+    : (() => {
+        const url = seatCharacterIconUrl(player);
+        if (!url || assetKeyForUrl(url) === null) return url;
+        return iconBlobs.value[url] ?? null;
+      })();
+const onIconError = (player: BrowserPlayerOption): void => void iconFailures.add(player.playerId);
 
 // Emphasis + secondary-line rules live in joinModel (shared, through the C# twins in JoinModel.cs, with the
 // native JoinPanel). Re-exported as local names so the template stays readable:

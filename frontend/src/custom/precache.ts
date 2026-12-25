@@ -151,7 +151,10 @@ export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer 
   const seen = new Set<string>();
   const items = value.items.filter(item => {
     const url = new URL(item.url, location.href);
-    if (url.origin !== location.origin || !url.pathname.startsWith(renderer === "stream" ? "/custom/cache/stream/" : "/custom/cache/res/")
+    const allowedPath = renderer === "stream"
+      ? url.pathname.startsWith("/custom/cache/stream/")
+      : url.pathname.startsWith("/custom/cache/res/") || (url.pathname.startsWith("/models/") && url.searchParams.has("b"));
+    if (url.origin !== location.origin || !allowedPath
       || assetKey(url) !== item.key || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error("主机资源目录无效");
     if (seen.has(item.key)) return false;
     seen.add(item.key); return true;

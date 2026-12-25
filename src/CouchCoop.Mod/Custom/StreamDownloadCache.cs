@@ -74,14 +74,15 @@ internal static class StreamDownloadCache
         try
         {
             using var input = new MemoryStream(wireBody);
-            using Stream decoded = coding?.Trim().ToLowerInvariant() switch
+            using Stream? decoded = coding?.Trim().ToLowerInvariant() switch
             {
                 null or "" or "identity" => input,
                 "gzip" => new GZipStream(input, CompressionMode.Decompress),
                 "deflate" => new ZLibStream(input, CompressionMode.Decompress),
                 "br" => new BrotliStream(input, CompressionMode.Decompress),
-                _ => Stream.Null
+                _ => null
             };
+            if (decoded is null) return;
             using var output = new MemoryStream();
             var buffer = new byte[16384];
             int read;

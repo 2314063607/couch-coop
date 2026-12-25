@@ -30,9 +30,8 @@
 // the url they always did. That keeps `spineClipUrl`'s documented "absent selectors yield a byte-identical
 // url" property true, and it means this file can only ever ADD invalidation, never break addressing.
 //
-// NOT COVERED, on purpose: the two cursor images in `@/browserCursor`. They are emitted as static
-// `<link rel="preload">` hints in index.html, so a runtime token would desynchronise the preload from the
-// fetch and cost a second download to fix a stale 32x32 cursor. That is a worse trade than the staleness.
+// Cursor images in `@/browserCursor` are fetched via `fetch` after waiting briefly for this token (no
+// static unversioned <link rel="preload">), so they match the classic catalog's `?b=` IndexedDB keys.
 
 /** Query parameter name. `b` for build — `v` is taken twice already (`/bg/` grammar, `/spines/` clip id). */
 const PARAM = "b";
