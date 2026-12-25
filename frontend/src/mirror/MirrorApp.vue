@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { pageLatProbe } from "@/mirror/latProbe";
+import { installAgentBridgeIfRequested } from "@/mirror/agentBridge";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { translate as t } from "@/i18n";
 
@@ -1597,6 +1598,13 @@ if (typeof window !== "undefined") {
       viewControls.value.sendInput(msg);
     };
 }
+
+const uninstallAgentBridge = installAgentBridgeIfRequested({
+  getClient: () => activeClient ?? null,
+  getRosterSession: () => hostSession.value ?? joinSession.value ?? activeClient?.session ?? null,
+  join: (name, playerId) => submitJoin(name, playerId),
+});
+onBeforeUnmount(uninstallAgentBridge);
 
 onBeforeUnmount(() => {
   if (pageLatProbe && pageLatProbe.sendClockSamples === sendLatClockSamples) pageLatProbe.sendClockSamples = undefined;

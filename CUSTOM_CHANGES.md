@@ -268,5 +268,16 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 [RenderStreamSwap.cs](src/CouchCoop.Mod/Session/RenderStreamSwap.cs)、
 [mirrorClient.ts](frontend/src/mirror/mirrorClient.ts)、[useMirrorRenderer.ts](frontend/src/mirror/mirrorApp/useMirrorRenderer.ts)。
 
+### 浏览器端自动化测试桥（仅 `?agent=1` 启用）
+
+- 新增 `agentBridge.ts`：仅当页面 URL 带 `?agent=1` 时挂载 `window.__couchAgent`，普通页面完全不挂载。
+  单页应用内加入座位或切到房主镜像时桥持续存活并读取当前 `activeClient`。
+- 桥只读浏览器已持有的状态（会话/屏幕类型、房间角色与可加入状态、渲染器状态、连接权限与精简可交互节点中心坐标），
+  点击/按键/滚轮/拖拽全部走与真人完全相同的 `sendInput` 真实输入通道（附当前流呈现 epoch/revision），不走游戏语义动作；
+  `join`/`joinRow`/`viewHost` 复用列表手动提交的 `submitJoin` 入口。
+
+代表提交：`PENDING_FEATURE_COMMIT`。
+源码入口：[agentBridge.ts](frontend/src/mirror/agentBridge.ts)、[MirrorApp.vue](frontend/src/mirror/MirrorApp.vue)。
+
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。
