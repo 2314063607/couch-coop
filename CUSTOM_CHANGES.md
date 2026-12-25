@@ -260,7 +260,7 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 - 默认输出目录为 `%APPDATA%\SlayTheSpire2\couch-coop\player-diagnostics`（可用 `COUCHCOOP_PLAYER_DIAGNOSTICS_DIR` 覆盖；
   公开代码不含个人绝对路径，本机通过目录联接指向工作区的“玩家连入报错”文件夹）。文件 I/O 在后台队列执行、失败只节流告警。
 
-代表提交：`PENDING_FEATURE_COMMIT`。
+代表提交：`8c6f7f38`。
 源码入口：[PlayerDiagnosticsLog.cs](src/CouchCoop.Mod/Custom/PlayerDiagnosticsLog.cs)、
 [CouchCoopWebSocketConnection.Join.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Join.cs)、
 [CouchCoopWebSocketConnection.Receive.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Receive.cs)、
