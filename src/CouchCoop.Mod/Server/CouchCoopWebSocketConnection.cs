@@ -281,6 +281,7 @@ public sealed partial class CouchCoopWebSocketConnection
         _onSceneAck = onSceneAck;
         _actionExecutor = new BrowserActionExecutor(envelopeFactory.RuntimeHost);
         _inputExecutor = new BrowserInputExecutor(envelopeFactory.RuntimeHost);
+        if (_isHeadlessClient) _inputExecutor.TransitionGuard = HostBrowserAccessGameSource.IsSeatInputUnsafeNow;
         _lobby = new CouchCoopLobbyParticipation(envelopeFactory.RuntimeHost);
         _joinOperation = new ConnectionJoinOperation(exception =>
         {

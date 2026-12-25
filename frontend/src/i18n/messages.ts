@@ -456,7 +456,7 @@ export const zhHans: LocaleCatalog = {
   "settings.newRendererSwitching": "正在切换…",
   "settings.newRendererFailed": "无法启动新渲染器。",
   "settings.newRendererAppliesOnJoin": "加入时生效：你的玩家将以新渲染器启动。",
-  "settings.redrawStream": "??????",
+  "settings.redrawStream": "刷新游戏画面",
   "settings.newRendererStopped": "新渲染器已停止：{reason}",
   "settings.newRendererNoCapture": "此主机未设置为串流新渲染器。",
   "settings.newRendererGameUnsupported": "新渲染器暂不支持此游戏版本。",

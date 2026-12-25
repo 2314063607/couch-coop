@@ -53,6 +53,8 @@ internal static class RenderStreamSwapTests
             WindowedHostQuitCannotAttachAgain,
             WindowedHostQuitDuringDisarmCannotRearmOrDetach,
             WindowedHostObservesAndRestoresPresentation,
+            WindowedHostLastStreamViewerLeavingRestoresPresentationImmediately,
+            WindowedHostRefusedDisarmRestoresViewportWithoutClaimingReady,
             WindowedHostAspectResizeKeepsPlayerSettings,
             WindowedHostArmFailureRestoresPresentation,
             WindowedHostMissingAutoHooksKeepsMirror,
@@ -448,6 +450,50 @@ internal static class RenderStreamSwapTests
             frames.Dequeue()();
             Assert(f.Swap.MirrorRestoreComplete && f.Swap.PresentationReady, "restored mirror settles");
         }
+    }
+
+    private static void WindowedHostLastStreamViewerLeavingRestoresPresentationImmediately()
+    {
+        using var f = new Fixture(windowedHost: true);
+        var initialSize = f.Window!.ContentScaleSize;
+        var initialAspect = f.Window.ContentScaleAspect;
+        f.Swap.Request("page", true, 21.0 / 9);
+        f.Capture.EmitArmed(Snapshot("wide"));
+        Assert(f.Window.ContentScaleSize != initialSize && f.Presentation.StreamOwnsPresentation,
+            "active wide stream widens the host logical viewport");
+
+        f.Swap.Release("page");
+        Assert(f.Capture.DisarmCalls == 1 && f.Swap.State == "disarming",
+            "windowed host disarms immediately on last stream release instead of holding wide grace");
+        f.Capture.EmitDisarmed();
+        Assert(f.Window.ContentScaleSize == initialSize && f.Window.ContentScaleAspect == initialAspect
+            && !f.Presentation.StreamOwnsPresentation,
+            "host presentation returns to the player's own settings as soon as teardown finishes");
+
+        // Also via switching the page's renderer back to mirror while teardown completion is delivered.
+        f.Swap.Request("page", true, 21.0 / 9);
+        f.Capture.EmitArmed(Snapshot("wide2"));
+        f.Swap.UpdatePage("page", wantsStream: false, watching: true, aspect: null);
+        Assert(f.Capture.DisarmCalls == 2, "switching windowed page to mirror still disarms");
+        f.Capture.EmitDisarmed();
+        Assert(f.Window.ContentScaleSize == initialSize && !f.Presentation.StreamOwnsPresentation,
+            "windowed host restores viewport after switching back to mirror");
+    }
+
+    private static void WindowedHostRefusedDisarmRestoresViewportWithoutClaimingReady()
+    {
+        using var f = new Fixture(windowedHost: true);
+        var initialSize = f.Window!.ContentScaleSize;
+        f.Swap.Request("page", true, 21.0 / 9);
+        f.Capture.EmitArmed(Snapshot("wide"));
+        f.Capture.DisarmResult = 1;
+        f.Swap.Request("page", false);
+        Assert(f.Swap.State == "failed" && f.Swap.Reason == "disarm-refused:1",
+            "refused disarm still publishes failure state");
+        Assert(f.Window.ContentScaleSize == initialSize && !f.Presentation.StreamOwnsPresentation,
+            "refused disarm on windowed host still restores the player's viewport immediately");
+        Assert(!f.Swap.MirrorRestoreComplete && !f.Swap.PresentationReady,
+            "refused disarm does not claim presentation readiness");
     }
 
     private static void WindowedHostMissingAutoHooksKeepsMirror()

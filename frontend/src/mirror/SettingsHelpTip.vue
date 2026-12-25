@@ -75,6 +75,7 @@ function onPointerLeave(): void {
     data-settings-help
     role="tooltip"
     :data-testid="`mirror-help-bubble-${props.tipId}`"
+    @click.stop.prevent="emit('toggle')"
   >
     {{ props.text }}
   </p>
@@ -144,7 +145,10 @@ function onPointerLeave(): void {
   line-height: 1.35;
   text-align: left;
   white-space: normal;
-  pointer-events: none; /* a tap "on" the bubble lands on the panel behind it, which closes it */
+  /* INTERCEPT touches/clicks: the bubble overlaps the controls below it (e.g. the stream-redraw button).
+     With pointer-events:none a tap meant to dismiss the tip fell through and pressed that button. Tapping
+     the bubble itself closes it via @click above, and never reaches the row underneath. */
+  pointer-events: auto;
 }
 
 /* Bottom-of-panel rows open upward so the panel's own overflow can't clip the text. */

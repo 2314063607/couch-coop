@@ -135,7 +135,10 @@ internal sealed class RenderStreamSwap : IDisposable
                 if (_phase == Phase.Armed && _pendingResizeWidth is null && width != _armedWidth) Resize(width);
                 else _onChanged();
             }
-            else if (explicitMirror || (HasMirrorWatcher && width != _armedWidth)) Disarm("mirror");
+            // Seats keep their 90 s grace on the last viewer leaving so a reconnect reuses warm capture. A
+            // windowed host owns the player's own game layout while armed (21:9 ContentScaleSize), so holding
+            // an unrequested stream for grace leaves the host player staring at a wide screen nobody is watching.
+            else if (explicitMirror || _windowedHost || (HasMirrorWatcher && width != _armedWidth)) Disarm("mirror");
             else _onChanged();
             return;
         }
@@ -351,6 +354,13 @@ internal sealed class RenderStreamSwap : IDisposable
         if (result == 3) Disarmed();
         else if (result is not (0 or 44))
         {
+            if (_windowedHost)
+            {
+                // Native disarm refused and may never emit Disarmed: do not leave the player's own viewport
+                // stuck at the stream's wide ContentScaleSize forever. Keep failure/!Ready publication intact.
+                var restored = RestorePresentation();
+                if (restored) _setSuspenderEnabled(true);
+            }
             Change("failed", $"disarm-refused:{result.ToString(CultureInfo.InvariantCulture)}");
         }
     }

@@ -115,7 +115,7 @@
   "settings.newRendererSwitching": "Değiştiriliyor…",
   "settings.newRendererFailed": "Yeni işleyici başlatılamadı.",
   "settings.newRendererAppliesOnJoin": "Katıldığında geçerli olur: oyuncun yeni işleyiciyle başlar.",
-  "settings.redrawStream": "Oyun ekran?n? yenile",
+  "settings.redrawStream": "Oyun ekranını yenile",
   "settings.newRendererStopped": "Yeni işleyici durdu: {reason}",
   "settings.newRendererNoCapture": "Bu sunucu yeni işleyiciyi yayınlamak için ayarlanmamış.",
   "settings.newRendererGameUnsupported": "Yeni işleyici oyunun bu sürümünü henüz desteklemiyor.",

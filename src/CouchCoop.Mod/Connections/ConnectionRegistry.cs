@@ -117,6 +117,24 @@ public sealed class ConnectionRegistry
         }
     }
 
+    /// <summary>
+    /// Retire a row whose seat binding was taken over by a newer session for the same slot. The old socket may
+    /// stay half-open on mobile for minutes, and once the player moved to the new session its own row can never
+    /// receive another <c>client-frame-presented</c> receipt — so it would otherwise sit in the live device list
+    /// on <see cref="ConnectionStage.LoadingView"/> forever. Concurrent cold spawns still on their way to a port
+    /// and genuine failure reports are left alone.
+    /// </summary>
+    public void SupersedeSession(Guid id)
+    {
+        lock (_gate)
+        {
+            if (!_clients.TryGetValue(id, out var entry) || entry.Hidden) return;
+            if (entry.Stage == ConnectionStage.Failed || entry.Issue is { IsWarning: false }) return;
+            if (entry.Stage is not (ConnectionStage.LoadingView or ConnectionStage.Complete)) return;
+            HideSuperseded(entry);
+        }
+    }
+
     public void BindLogs(Guid id, ConnectionAttemptLogs? logs) => Update(id, e => e.LogSource = logs);
 
     public void ConfigureView(Guid id, bool requiresChild, bool reused = false)
@@ -372,6 +390,11 @@ public sealed class ConnectionRegistry
             {
                 return;
             }
+            catch (ObjectDisposedException)
+            {
+                // A caller token whose source was disposed while waiting must not fault a fire-and-forget task.
+                return;
+            }
         }
     }
 
@@ -579,6 +602,30 @@ public sealed class ConnectionRegistry
         if (e.Stage != ConnectionStage.LoadingView || !e.FramePresented || !e.Member || (e.RequiresChild && !e.ChildBrowser)) return;
         if (e.Issue?.IsWarning == true) { EndWaitingIssue(e, ConnectionIssueOutcome.Recovered); ArchiveCurrent(e); e.Issue = null; e.IssueId = null; e.SeatConditionCode = null; }
         SetStage(e, ConnectionStage.Complete);
+        // One player name now has a verified complete session. Other still-in-progress sockets carrying the
+        // same non-empty name (e.g. a reloaded page or direct-view reconnect whose old TCP is still open) can no
+        // longer produce their own frame-presented receipt; retire them so the live group counts one device.
+        if (!string.IsNullOrEmpty(e.DisplayName))
+        {
+            foreach (var other in _clients.Values.ToArray())
+            {
+                if (ReferenceEquals(other, e) || other.Hidden) continue;
+                if (!string.Equals(other.DisplayName, e.DisplayName, StringComparison.Ordinal)) continue;
+                if (other.Stage is ConnectionStage.Complete or ConnectionStage.Failed || other.Issue is { IsWarning: false }) continue;
+                HideSuperseded(other);
+            }
+        }
+    }
+    private void HideSuperseded(Entry e)
+    {
+        if (e.IssueId is Guid issueId) _issues.Remove(issueId);
+        e.Issue = null;
+        e.IssueId = null;
+        e.AttemptId = null;
+        e.Hidden = true;
+        e.FramePresented = false;
+        SetStage(e, ConnectionStage.Choosing);
+        Changed();
     }
     private void FailLocked(Entry e, ConnectionIssue issue, bool inferredTransport = false)
     {

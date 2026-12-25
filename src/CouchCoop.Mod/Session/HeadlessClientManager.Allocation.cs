@@ -193,14 +193,17 @@ public sealed partial class HeadlessClientManager
             }
 
             // Same display name → reuse that player's claimed slot (→ same netId). Take over this session.
-            var reusingClaim = false;
-            if (boundSlot is int seatBoundSlot)
-            {
-                // Keep the requested slot and update its name claim so a later name-based reconnect finds it.
-                slot = seatBoundSlot;
-                foreach (var sk in _sessionToSlot.Where(p => p.Value == slot && p.Key != sessionId).Select(p => p.Key).ToList())
-                    _sessionToSlot.Remove(sk);
-                _sessionToSlot[sessionId] = slot;
+                var reusingClaim = false;
+                if (boundSlot is int seatBoundSlot)
+                {
+                    // Keep the requested slot and update its name claim so a later name-based reconnect finds it.
+                    slot = seatBoundSlot;
+                    foreach (var sk in _sessionToSlot.Where(p => p.Value == slot && p.Key != sessionId).Select(p => p.Key).ToList())
+                    {
+                        _sessionToSlot.Remove(sk);
+                        ConnectionRegistry.Shared.SupersedeSession(sk);
+                    }
+                    _sessionToSlot[sessionId] = slot;
                 CancelBrowserReconnectGraceLocked(slot);
                 _detachedSlots.Remove(slot);
 
@@ -238,7 +241,10 @@ public sealed partial class HeadlessClientManager
                 slot = claimedSlot;
                 // Detach any OTHER session bound to this slot so its WS-close doesn't kill our (re)used process.
                 foreach (var sk in _sessionToSlot.Where(p => p.Value == slot && p.Key != sessionId).Select(p => p.Key).ToList())
+                {
                     _sessionToSlot.Remove(sk);
+                    ConnectionRegistry.Shared.SupersedeSession(sk);
+                }
                 _sessionToSlot[sessionId] = slot;
                 CancelBrowserReconnectGraceLocked(slot);
                 // The browser is back: this slot is no longer "browser-gone, kept alive mid-run".

@@ -142,6 +142,21 @@ describe("catalogue integrity", () => {
     (i18n.global.locale as { value: string }).value = "en";
     expect(translate("picker.controllers", { count: 2 }, 2)).toBe("2 controllers");
   });
+
+  it("renders settings.redrawStream in real words without encoding-mangled question marks", () => {
+    expect(messages.en["settings.redrawStream"]).toBe("Refresh game view");
+    expect(messages["zh-Hans"]?.["settings.redrawStream"]).toBe("刷新游戏画面");
+    for (const [locale, catalog] of Object.entries(messages)) {
+      const label = catalog["settings.redrawStream"];
+      expect(label, locale).toBeTruthy();
+      expect(label.includes("?"), `${locale} redrawStream label ${label}`).toBe(false);
+    }
+    for (const [path, catalog] of Object.entries(rawCatalogs)) {
+      const label = catalog["settings.redrawStream"];
+      expect(label, path).toBeTruthy();
+      expect(label.includes("?"), `${path} redrawStream label ${label}`).toBe(false);
+    }
+  });
 });
 afterEach(() => {
   __resetComposerForTest();

@@ -46,6 +46,9 @@ public sealed class BrowserInputExecutor(ISemanticActionSource actions)
 
     internal void ResetPointerBinding() => _placement?.Reset();
 
+    /// <summary>Optional per-process guard evaluated on the game thread before any scene read or input injection.</summary>
+    internal Func<bool>? TransitionGuard { get; set; }
+
     internal BrowserActionResultEnvelope? Execute(BrowserInputRequestEnvelope request, SeatLatProbe? probe)
     {
         if (probe is null || request.RequestId is not { Length: > 0 } id) return ExecuteCore(request, null);
@@ -64,6 +67,16 @@ public sealed class BrowserInputExecutor(ISemanticActionSource actions)
         CouchCoopHeadlessVisualSuspender.NotifyMainThreadActivity();
 
         var requestId = string.IsNullOrWhiteSpace(request.RequestId) ? Guid.NewGuid().ToString("N") : request.RequestId;
+
+        if (TransitionGuard is { } guard && guard())
+        {
+            // Scene/run transition (e.g. SL rebuild): drop the input silently and cancel any half-finished press
+            // so it cannot replay into the next mounted screen. Never touch PlaceTarget or ExecuteAction here.
+            _placement = null;
+            try { if (_actions is CouchCoopRuntimeHost runtime) runtime.CancelInjectedInput(); }
+            catch (Exception ex) { FailureLog.Write("input-cancel-failed", $"transition input cancellation failed: {ex}"); }
+            return null;
+        }
 
         EmbeddableActionRequest? action;
         try

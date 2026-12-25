@@ -15,6 +15,23 @@ internal static class WebSocketJoinLifecycleTests
         await FaultsAreObservedAndDoNotBlockRetryAsync();
         await ClosedOperationRefusesNewWorkAsync();
         await FaultObserverCannotPreventTeardownAsync();
+        await RetryDoesNotDisposeTokenStillHeldByBackgroundTimerAsync();
+    }
+
+    private static async Task RetryDoesNotDisposeTokenStillHeldByBackgroundTimerAsync()
+    {
+        using var operation = new ConnectionJoinOperation();
+        CancellationToken firstToken = default;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert(operation.TryStart(CancellationToken.None, token => { firstToken = token; done.TrySetResult(); return Task.CompletedTask; }),
+            "first join starts");
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(1));
+
+        // A follow-up join starting must not dispose a token that a fire-and-forget timer still holds.
+        Assert(operation.TryStart(CancellationToken.None, _ => Task.CompletedTask), "follow-up join starts");
+        using var pendingDelay = Task.Delay(Timeout.InfiniteTimeSpan, firstToken);
+        Assert(!pendingDelay.IsCompleted, "background delay on the earlier token stays pending instead of throwing ObjectDisposedException");
+        await operation.CancelAndWaitAsync().WaitAsync(TimeSpan.FromSeconds(1));
     }
 
     private static async Task CloseCancelsHeldJoinOverRealWebSocketAsync()

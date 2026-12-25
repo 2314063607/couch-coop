@@ -37,7 +37,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     private readonly ScrollContainer _instanceScroll = new();
     private readonly VBoxContainer _instanceRows = new();
     private readonly HBoxContainer _editor = new() { Visible = false };
-    private readonly LineEdit _newName = new() { PlaceholderText = "?????", MaxLength = 64, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly LineEdit _newName = new() { PlaceholderText = "输入新名字", MaxLength = 64, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly Label _renameHint = new() { Visible = false };
     private ManagedInstanceDescription? _editing;
     private HeadlessClientManager? _manager;
@@ -121,8 +121,8 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         _newName.AddThemeFontSizeOverride("font_size", 21);
         _newName.TextSubmitted += _ => SaveRename();
         _editor.AddChild(_newName);
-        _editor.AddChild(ActionButton("??", SaveRename));
-        _editor.AddChild(ActionButton("??", CancelRename));
+        _editor.AddChild(ActionButton("保存", SaveRename));
+        _editor.AddChild(ActionButton("取消", CancelRename));
         CouchCoopGameUiTheme.ApplyBodyFont(_renameHint, 18);
         _renameHint.AddThemeColorOverride("font_color", CouchCoopGameUiTheme.ConnectionPanelTitleGold);
         _instanceList.AddChild(_editor);
@@ -226,7 +226,7 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
         CouchCoopGameUiTheme.ApplyFont(close, CouchCoopGameUiTheme.KreonBoldGlyphSpaceOne, 24);
         close.Pressed += () => StopInstance(instance.NetId);
         row.AddChild(label);
-        row.AddChild(ActionButton("??", () => BeginRename(instance)));
+        row.AddChild(ActionButton("改名", () => BeginRename(instance)));
         row.AddChild(close);
         return row;
     }
@@ -242,10 +242,10 @@ internal sealed partial class CouchCoopPrewarmPanel : HBoxContainer
     private void BeginRename(ManagedInstanceDescription instance)
     {
         _editing = instance;
-        _instanceHeading.Text = $"???? {instance.Slot} ???";
+        _instanceHeading.Text = $"重命名实例 {instance.Slot}";
         _instanceScroll.Visible = false;
         _editor.Visible = _renameHint.Visible = true;
-        _renameHint.Text = "?????????????????";
+        _renameHint.Text = "请输入新名称，回车或点击保存（最多 64 字）";
         _newName.Text = instance.Name ?? string.Empty;
         _instancePopup.PopupCentered(new Vector2I((int)InstancePopupWidth, 160));
         _newName.GrabFocus();

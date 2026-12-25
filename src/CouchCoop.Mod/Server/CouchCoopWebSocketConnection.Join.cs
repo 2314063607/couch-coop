@@ -54,7 +54,7 @@ public sealed partial class CouchCoopWebSocketConnection
     }
 
     private bool TryStartJoin(BrowserSessionHandle session, BrowserJoinRequestEnvelope join, CancellationToken cancellationToken)
-        => _joinOperation.TryStart(cancellationToken, token => RunJoinAsync(session, join, token));
+        => _joinOperation.TryStart(cancellationToken, token => RunJoinAsync(session, join, token, cancellationToken));
 
     /// <summary>
     /// Which <c>joinRejection</c> code answers a spawn that came back with NO port, and the English evidence
@@ -130,7 +130,7 @@ public sealed partial class CouchCoopWebSocketConnection
         return ("not-a-session-player", null);
     }
 
-    private async Task RunJoinAsync(BrowserSessionHandle session, BrowserJoinRequestEnvelope join, CancellationToken cancellationToken)
+    private async Task RunJoinAsync(BrowserSessionHandle session, BrowserJoinRequestEnvelope join, CancellationToken cancellationToken, CancellationToken connectionToken)
     {
         var requestId = string.IsNullOrWhiteSpace(join.RequestId) ? Guid.NewGuid().ToString("N") : join.RequestId;
         _rendererProtocol2 = join.RendererProtocol == 2;
@@ -379,7 +379,9 @@ public sealed partial class CouchCoopWebSocketConnection
             if (directView == true) ConnectionRegistry.Shared.UseShortPath(session.Id);
             ConnectionRegistry.Shared.Advance(session.Id, ConnectionStage.LoadingView);
             var expectedAttempt = connectionAttemptId;
-            _ = ConnectionRegistry.Shared.NoticeSlowViewWhenDueAsync(session.Id, expectedAttempt, cancellationToken);
+            // Bound to the socket lifetime, not the join operation's disposable token: the 30 s slow-view watch
+            // outlives the join reply and must still fire (or cancel cleanly on socket close).
+            _ = ConnectionRegistry.Shared.NoticeSlowViewWhenDueAsync(session.Id, expectedAttempt, connectionToken);
         }
 
         await SendEnvelopeAsync(await _envelopeFactory.CreateSessionEnvelope(

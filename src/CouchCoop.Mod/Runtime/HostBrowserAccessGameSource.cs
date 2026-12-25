@@ -42,6 +42,22 @@ internal sealed class HostBrowserAccessGameSource
     internal HostBrowserAccessFacts ReadFacts()
         => CouchCoopMod.EngineAvailable ? ReadGameFacts() : default;
 
+    /// <summary>
+    /// Main-thread fact check used by a seat's input handler at the moment input is executed (no timer or poll).
+    /// During SL / run teardown a transition or an unmounted screen means map/UI nodes (e.g. NMapBg) are already
+    /// disposed; injecting pointer/key events there produces disposed-object storms and stray clicks on the
+    /// next screen that mounts.
+    /// </summary>
+    internal static bool IsSeatInputUnsafeNow()
+    {
+        if (!CouchCoopMod.EngineAvailable) return false;
+        var game = NGame.Instance;
+        if (game is null || !GodotObject.IsInstanceValid(game)) return false;
+        if (game.Transition is null || game.Transition.InTransition || HostBrowserAccessHooks.HasPendingTransition) return true;
+        return GameScreenContext.GetCurrent() is not Node screen
+            || !GodotObject.IsInstanceValid(screen) || !screen.IsInsideTree();
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private HostBrowserAccessFacts ReadGameFacts()
     {

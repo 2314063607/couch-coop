@@ -25,6 +25,28 @@ internal static class InputMappingTests
         SuccessfulHoverStaysSilent();
         MarkedInputsReplyWithInjectionFrame();
         FailureJsonIsUnchanged();
+        TransitionGuardDropsInputBeforeTouchingScene();
+    }
+
+    private static void TransitionGuardDropsInputBeforeTouchingScene()
+    {
+        var actions = new Actions();
+        var finderReads = 0;
+        var executor = new BrowserInputExecutor(actions, () => { finderReads++; throw new Exception("no target"); }, _ => false)
+        {
+            TransitionGuard = () => true
+        };
+        var click = new BrowserInputRequestEnvelope("input", "transition-click", BrowserInputKinds.Click,
+            CoordX: 10, CoordY: 20);
+        Assert(executor.Execute(click) is null && actions.Count == 0 && finderReads == 0,
+            "transition guard drops pointer input before PlaceTarget or injection");
+        var key = new BrowserInputRequestEnvelope("input", "transition-key", BrowserInputKinds.Key, Key: "Enter", Pressed: true);
+        Assert(executor.Execute(key) is null && actions.Count == 0,
+            "transition guard drops key input without executing");
+
+        executor.TransitionGuard = () => false;
+        Assert(executor.Execute(key) is { Success: true } && actions.Count == 1,
+            "once transition guard clears, input executes normally again");
     }
 
     private static void SuccessfulDiscreteInputsAreAcknowledged()

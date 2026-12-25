@@ -18,6 +18,8 @@ internal static class ConnectionRegistryTests
         SeatConditionIsAWarningThatDedupesAndWithdraws();
         DirectViewAndSlowWarning();
         SlowWarningWaitRechecksEarlyWakeAndAttempt();
+        SupersededLoadingRowsLeaveTheLiveDeviceList();
+        SlowWarningDelayDisposedTokenExitsQuietly();
         SavedIssueTimingAndOutcomes();
         CloseDismissOverflowAndDedupe();
         HostingEndedKeepsTheEvidenceAndResetsTheLiveRow();
@@ -510,6 +512,59 @@ internal static class ConnectionRegistryTests
         Assert(delay.WaitForPending(4), "cancellable wait schedules its delay");
         cancellation.Cancel(); cancelledWait.GetAwaiter().GetResult();
         Assert(registry.Snapshot().Rows.Single(row => row.Id == cancelledId).Issue is null, "cancellation leaves no warning behind");
+    }
+
+    private static void SupersededLoadingRowsLeaveTheLiveDeviceList()
+    {
+        var time = new FakeTime(); var registry = new ConnectionRegistry(time);
+        var a = Guid.NewGuid(); var b = Guid.NewGuid();
+        registry.Connected(a, "same phone"); registry.Connected(b, "same phone");
+        var attemptA = registry.BeginAttempt(a); registry.SetDisplayName(a, "same-player");
+        registry.ConfigureView(a, requiresChild: true, reused: true); registry.Advance(a, ConnectionStage.LoadingView);
+        var attemptB = registry.BeginAttempt(b); registry.SetDisplayName(b, "same-player");
+        registry.ConfigureView(b, requiresChild: true, reused: true); registry.Advance(b, ConnectionStage.LoadingView);
+        Assert(registry.Snapshot().Rows.Count == 2, "both sockets stay listed while neither session has completed");
+
+        time.Advance(83_000);
+        registry.SetReadiness(b, true, true);
+        registry.Presented(b, attemptB);
+        var afterComplete = registry.Snapshot().Rows;
+        Assert(afterComplete.Count == 1 && afterComplete[0].Id == b && afterComplete[0].Stage == ConnectionStage.Complete,
+            "once one socket completes, the same player's stuck LoadingView row is retired from the device list");
+        Assert(!registry.Presented(a, attemptA), "a superseded row cannot be revived by a late frame receipt");
+
+        // Slot-detach supersession also clears a recorded slow warning from the visible snapshot.
+        var c = Guid.NewGuid();
+        registry.Connected(c, "reloaded phone"); registry.BeginAttempt(c);
+        registry.ConfigureView(c, requiresChild: true, reused: true); registry.Advance(c, ConnectionStage.LoadingView);
+        time.Advance(30_000); registry.NoticeSlowView(c);
+        Assert(registry.Snapshot().Rows.Single(row => row.Id == c).Issue?.IsWarning == true, "slow row starts with a warning");
+        registry.SupersedeSession(c);
+        Assert(registry.Snapshot().Rows.All(row => row.Id != c), "slot-detach supersession hides both the row and its warning");
+
+        // Real failures and concurrent cold spawns are never hidden by supersession.
+        var failed = Guid.NewGuid();
+        registry.Connected(failed, "phone"); registry.BeginAttempt(failed); registry.Fail(failed, "launch-failed", "fail", "retry");
+        registry.SupersedeSession(failed);
+        Assert(registry.Snapshot().Rows.Any(row => row.Id == failed && row.Issue?.IsWarning == false),
+            "supersession keeps genuine failure reports for inspection");
+
+        var cold = Guid.NewGuid();
+        registry.Connected(cold, "phone"); registry.BeginAttempt(cold); registry.Advance(cold, ConnectionStage.Initializing);
+        registry.SupersedeSession(cold);
+        Assert(registry.Snapshot().Rows.Any(row => row.Id == cold && row.Stage == ConnectionStage.Initializing),
+            "supersession leaves an in-flight cold spawn's row visible");
+    }
+
+    private static void SlowWarningDelayDisposedTokenExitsQuietly()
+    {
+        var registry = new ConnectionRegistry(new FakeTime(), (_, _) => Task.FromException(new ObjectDisposedException("disposed")));
+        var id = Guid.NewGuid(); registry.Connected(id, null); var attempt = registry.BeginAttempt(id);
+        registry.ConfigureView(id, false); registry.Advance(id, ConnectionStage.LoadingView);
+        // Must complete normally rather than throw a faulted task from the fire-and-forget timer.
+        registry.NoticeSlowViewWhenDueAsync(id, attempt).GetAwaiter().GetResult();
+        Assert(registry.Snapshot().Rows.Single(row => row.Id == id).Issue is null,
+            "a disposed delay token leaves the row without a false warning");
     }
 
     private static void SavedIssueTimingAndOutcomes()

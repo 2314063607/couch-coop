@@ -42,6 +42,7 @@ internal static class HeadlessConnectionLifecycleTests
         await StalledShutdownIsForcedBeforeEnsureReturns();
         await RetryFencesOldGenerationAndEvictsTheOldPeer();
         await CleanLiveReuseUsesShortPath();
+        await SupersededLoadingViewRowLeavesLivePanelOnNameReuse();
         await FailedKillQuarantinesTheSeatAgainstReleaseAndRetry();
         await ConcurrentReuseKeepsPerAttemptStepTotals();
         await BrowserDropCapturesAnAlreadyExitedProcess();
@@ -1058,6 +1059,57 @@ internal static class HeadlessConnectionLifecycleTests
             Assert(row.StepTotal == 4, "a clean reused child uses the short four-step path");
         }
         finally { CleanupControl(firstId); ConnectionRegistry.Shared.Clear(); }
+    }
+
+    private static async Task SupersededLoadingViewRowLeavesLivePanelOnNameReuse()
+    {
+        var firstId = BeginAttempt();
+        var process = new FakeProcess(53);
+        using var manager = NewManager(_ => process, () => true, () => true);
+        var secondId = Guid.Empty;
+        try
+        {
+            var first = manager.EnsureHeadlessAsync(firstId, "player-name", CancellationToken.None);
+            var control = await WaitForControlAsync(firstId);
+            RegisterKnown(control, firstId, "stale-row-token");
+            HeadlessConnectionControl.Shared.Observe("stale-row-token", control.Generation,
+                new HeadlessConnectionStatus(1, "Connecting", null, null, 1, CloudSaveIsolated: true));
+            Assert(await first.WaitAsync(TimeSpan.FromSeconds(2)) is not null, "first session gets its seat port");
+
+            // The Join.cs tail for a reused seat: LoadingView on the four-step path, waiting on browser paint.
+            ConnectionRegistry.Shared.SetDisplayName(firstId, "player-name");
+            ConnectionRegistry.Shared.ConfigureView(firstId, requiresChild: true, reused: true);
+            ConnectionRegistry.Shared.Advance(firstId, ConnectionStage.LoadingView);
+            Assert(ConnectionRegistry.Shared.Snapshot().Rows.Single(row => row.Id == firstId).StepCount == 3,
+                "first row reproduces the reported 3/4 LoadingView shape");
+
+            // The same player arrives on a second socket (reload/new tab): B reuses the live seat and detaches A.
+            secondId = BeginAdditionalAttempt();
+            ConnectionRegistry.Shared.SetDisplayName(secondId, "player-name");
+            Assert(await manager.EnsureHeadlessAsync(secondId, "player-name", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)) is not null,
+                "second session reuses the live seat");
+            var afterTakeover = ConnectionRegistry.Shared.Snapshot().Rows;
+            Assert(afterTakeover.All(row => row.Id != firstId) && afterTakeover.Any(row => row.Id == secondId),
+                "slot takeover removes the old session's stuck loading row from the live list");
+
+            ConnectionRegistry.Shared.ConfigureView(secondId, requiresChild: true, reused: true);
+            ConnectionRegistry.Shared.Advance(secondId, ConnectionStage.LoadingView);
+            var attemptB = ConnectionRegistry.Shared.AttemptId(secondId);
+            ConnectionRegistry.Shared.SetReadiness(secondId, true, true);
+            ConnectionRegistry.Shared.Presented(secondId, attemptB);
+            // Old socket A eventually closes after having been detached from _sessionToSlot: seat must survive.
+            manager.Release(firstId);
+            Assert(!process.HasExited, "closing the superseded old socket does not kill the reused seat");
+            var finalRows = ConnectionRegistry.Shared.Snapshot().Rows;
+            Assert(finalRows.Single().Id == secondId && finalRows.Single().Stage == ConnectionStage.Complete,
+                "only the new completed session remains on the live device list");
+        }
+        finally
+        {
+            CleanupControl(firstId);
+            if (secondId != Guid.Empty) CleanupControl(secondId);
+            ConnectionRegistry.Shared.Clear();
+        }
     }
 
     private static async Task FailedKillQuarantinesTheSeatAgainstReleaseAndRetry()

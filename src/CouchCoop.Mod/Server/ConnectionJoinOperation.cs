@@ -22,7 +22,9 @@ internal sealed class ConnectionJoinOperation : IDisposable
         lock (_gate)
         {
             if (_closed || _active is { IsCompleted: false }) return false;
-            _activeCancellation?.Dispose();
+            // Do NOT dispose the previous CTS here: background work started by the finished join (such as a
+            // slow-view timer) may still reference its token. Dispose() releases the latest one on teardown
+            // after CancelAndWaitAsync; superseded sources are reclaimed by GC once their timers finish.
             _activeCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, _lifetime.Token);
             _active = ObserveAsync(work, _activeCancellation.Token);
             return true;

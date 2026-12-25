@@ -142,23 +142,23 @@ public sealed partial class HeadlessClientManager
     public bool TryRenameInstance(ManagedInstanceDescription instance, string requestedName, out string error)
     {
         var name = NormalizeName(requestedName);
-        error = "??? 1 ? 64 ??????????????";
+        error = "实例名称须为 1 至 64 个字符，且不能含控制字符";
         if (name is null || name.Length > 64 || requestedName.Any(char.IsControl)) return false;
 
         lock (_lock)
         {
             var slot = instance.Slot;
-            error = "?????????????????????";
+            error = "该实例已退出或绑定关系已变化，无法重命名";
             if (_disposed || _hostExiting || !_processBySlot.TryGetValue(slot, out var process)
                 || !ReferenceEquals(process, instance.Process) || SlotToNetId(slot) != instance.NetId
                 || ClaimedNameForSlotLocked(slot) != instance.Name) return false;
             try { if (process.HasExited) return false; }
             catch (InvalidOperationException) { return false; }
 
-            error = "????????????";
+            error = "实例正在启动或预启动中，请稍后再改";
             if (_prewarmRequests.Any(id => _sessionToSlot.TryGetValue(id, out var pending) && pending == slot))
                 return false;
-            error = "???????????";
+            error = "该名称已被其他实例占用，请换一个";
             if (_prewarmNames.Contains(name) || (_nameToSlot.TryGetValue(name, out var owner) && owner != slot))
                 return false;
 

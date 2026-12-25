@@ -201,6 +201,28 @@ Android 私有文件缓存与网页 5 GiB IndexedDB 缓存是两层不同缓存�
 [CouchCoopSceneObserver.cs](src/CouchCoop.Mod/Server/CouchCoopSceneObserver.cs)、
 [SingleFlightTasks.cs](src/CouchCoop.Mod/Server/SingleFlightTasks.cs)、
 [FrozenNodeStates.cs](src/CouchCoop.Mod/Session/FrozenNodeStates.cs)。
+### 连接面板残留、设置按钮文案与窗口主机画面恢复
+
+- 设备面板同一玩家残留“正在加入”：新会话从旧会话手中接管同一槽位时（旧会话从槽位归属摘除处），同步调用
+  `ConnectionRegistry.SupersedeSession` 退休旧会话已分配槽位但卡在加载画面的陈旧行；某个非空玩家名已有会话进入
+  `Complete` 时，顺带收掉同名其他尚未完成的在途行（不隐藏正在并发冷启动的 6 步行，也不隐藏真实失败报告）。
+  同时把 30 秒慢加载计时绑定到 socket 生命周期（不随 join 重试的 CTS 释放而失效），并补 `ObjectDisposedException` 收尾。
+- `settings.redrawStream` 恢复中文“刷新游戏画面”及法/波/土/日/韩/俄/泰各目录的正常译文（不再显示 `??????`）；
+  修复实例菜单重命名相关文案的 `????` 编码乱码。
+- 设置面板 `SettingsHelpTip` 气泡改为 `pointer-events: auto` 并在点击气泡时关闭自身，杜绝手机上想关掉提示却穿透点到下层按钮（如刷新画面按钮）。
+- 窗口主机宽屏画面及时还原：窗口主机的最后一个 render-stream 观众离开时立即 `Disarm` 恢复玩家原本的画面宽高设置，
+  不再保留 90 秒宽屏宽限；若 native 拒绝 `Disarm`（可能不再回调 `Disarmed`），窗口主机也立即还原视口宽高设置（保留失败与未就绪发布标志）。无头座位的 90 秒宽限不变。
+- 座位进程在转场/场景未挂载期间（如 SL 场景拆除时）于主线程执行输入前同步检查一次转场/场景有效性：不安全时直接丢弃本次输入并取消半截按压，
+  不执行 `PlaceTarget` 或输入注入，避免往已销毁场景节点灌输入；纯事实读取，不加任何定时器或轮询。
+
+代表提交：`63a9950f04da`（本地提交，未推送）。
+源码入口：[ConnectionRegistry.cs](src/CouchCoop.Mod/Connections/ConnectionRegistry.cs)、
+[CouchCoopWebSocketConnection.Join.cs](src/CouchCoop.Mod/Server/CouchCoopWebSocketConnection.Join.cs)、
+[HeadlessClientManager.Allocation.cs](src/CouchCoop.Mod/Session/HeadlessClientManager.Allocation.cs)、
+[RenderStreamSwap.cs](src/CouchCoop.Mod/Session/RenderStreamSwap.cs)、
+[HostBrowserAccessGameSource.cs](src/CouchCoop.Mod/Runtime/HostBrowserAccessGameSource.cs)、
+[BrowserInputExecutor.cs](src/CouchCoop.Mod/Protocol/BrowserInputExecutor.cs)、
+[SettingsHelpTip.vue](frontend/src/mirror/SettingsHelpTip.vue)、[messages.ts](frontend/src/i18n/messages.ts)。
 
 增加、删除或改变定制功能时同步更新本文件，并保留代表提交和源码入口。
 对比上游时同时检查提交与补丁等价关系，避免把择取同步误算为独立功能；部署状态与待办写入工作区交接文档。

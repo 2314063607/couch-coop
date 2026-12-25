@@ -115,7 +115,7 @@
   "settings.newRendererSwitching": "Переключение…",
   "settings.newRendererFailed": "Не удалось запустить новый рендерер.",
   "settings.newRendererAppliesOnJoin": "Применится при входе: ваш игрок запустится с новым рендерером.",
-  "settings.redrawStream": "???????? ????? ????",
+  "settings.redrawStream": "Обновить экран игры",
   "settings.newRendererStopped": "Новый рендерер остановлен: {reason}",
   "settings.newRendererNoCapture": "Этот хост не настроен для трансляции нового рендерера.",
   "settings.newRendererGameUnsupported": "Новый рендерер пока не поддерживает эту версию игры.",

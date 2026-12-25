@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -251,6 +254,29 @@ describe("SettingsPanel — per-row help tips", () => {
     const wrapper = mountPanel();
     await tip(wrapper, "stretch").trigger("click");
     expect(mirrorSettings.stretchEnabled).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("tapping the bubble itself closes it and never falls through to a control underneath", async () => {
+    const helpSource = readFileSync(join(process.cwd(), "src/mirror/SettingsHelpTip.vue"), "utf8");
+    const bubbleCss = helpSource.match(/\.settings-help-bubble\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(bubbleCss).toContain("pointer-events: auto");
+    expect(bubbleCss).not.toContain("pointer-events: none");
+
+    mirrorSettings.stretchEnabled = false;
+    const wrapper = mountPanel();
+    await tip(wrapper, "stretch").trigger("click");
+    const bubble = wrapper.get('[data-testid="mirror-help-bubble-stretch"]');
+
+    // Pointer-down on the bubble is part of the help UI, so the document outside-press listener keeps it open.
+    bubble.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await wrapper.vm.$nextTick();
+    expect(bubbleExists(wrapper, "stretch")).toBe(true);
+
+    // Clicking the bubble itself dismisses it without touching any row control behind it.
+    await bubble.trigger("click");
+    expect(bubbleExists(wrapper, "stretch")).toBe(false);
+    expect(mirrorSettings.stretchEnabled).toBe(false);
     wrapper.unmount();
   });
 });

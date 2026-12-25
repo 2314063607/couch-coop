@@ -89,6 +89,18 @@ if (args is ["custom-prewarm", ..])
     return;
 }
 
+if (args is ["custom-conn-panel", ..])
+{
+    ConnectionRegistryTests.Run();
+    await HeadlessConnectionLifecycleTests.RunAsync();
+    await CustomPrewarmTests.RunAsync();
+    await WebSocketJoinLifecycleTests.RunAsync();
+    InputMappingTests.Run();
+    RenderStreamSwapTests.Run();
+    Console.WriteLine("custom-conn-panel tests passed");
+    return;
+}
+
 if (args is ["connection-control-routes", ..])
 {
     await ConnectionControlRouteTests.RunAsync();
