@@ -6,7 +6,13 @@ export type CatalogItem = { url: string; key: string; bytes: number };
 export type Catalog = { scope: string; items: CatalogItem[]; totalBytes: number };
 export type CacheRenderer = "classic" | "stream";
 export type PrecachePlan = { items: number; bytes: number; totalItems: number; totalBytes: number; partial: boolean };
-export type PrecacheOptions = { onPlan?: (plan: PrecachePlan) => void; pin?: boolean; limit?: number };
+export type PrecacheOptions = {
+  onPlan?: (plan: PrecachePlan) => void;
+  pin?: boolean;
+  limit?: number;
+  /** Automatic drains may skip a corrupt/stale item and continue the rest of the batch. */
+  isolateInvalid?: boolean;
+};
 export const PRECACHE_CONCURRENCY = 2;
 export const PRECACHE_MAX_RETRIES = 2;
 export const PRECACHE_IDLE_TIMEOUT_MS = 30_000;
@@ -40,6 +46,8 @@ export function isManualPrecacheRunning(): boolean { return manualRuns > 0; }
 class NonRetryableDownloadError extends Error {
   constructor(message: string, readonly status?: number) { super(message); }
 }
+
+class InvalidResourceError extends Error {}
 
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
@@ -243,13 +251,18 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
         if (!item) return;
         try {
           const { body, type } = await downloadWithRetries(item.url, downloads.signal);
-          if (body.byteLength !== item.bytes) throw new Error("主机资源已变化，请刷新资源目录");
+          if (body.byteLength !== item.bytes) throw new InvalidResourceError("主机资源已变化，请刷新资源目录");
           if (item.key.startsWith("sha256/") && sha256Hex(new Uint8Array(body)) !== item.key.slice(7))
-            throw new Error("新渲染器资源校验失败，请重新下载");
+            throw new InvalidResourceError("新渲染器资源校验失败，请重新下载");
           await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin, limit);
         } catch (error) {
           // A catalog item evicted on the host (404/410) must not abort unrelated items in the same pack.
           if (error instanceof NonRetryableDownloadError && (error.status === 404 || error.status === 410)) {
+            skipped.add(item.key);
+            continue;
+          }
+          // Automatic drains isolate a stale/corrupt item; manual runs still surface the error to the user.
+          if (error instanceof InvalidResourceError && options.isolateInvalid) {
             skipped.add(item.key);
             continue;
           }

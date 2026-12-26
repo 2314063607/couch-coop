@@ -52,6 +52,9 @@
 - 自动预下载不再把 `partial` / 404 跳过项当成完成：校验后仍缺失的项进入 deferred 尾队列，活动项继续排空；
   deferred 逐项重试并沿用失败退避，活动队列与 deferred 都清空才置 `satisfied`；失败的 deferred 项轮转到队尾，
   避免坏项挡住健康同伴。普通批次异常仍整批退避，避免全局存储/网络故障扫遍目录。
+- 自动预下载启用单项校验隔离：某一项响应长度或 SHA-256 与目录不符时只跳过该项，健康同伴在同一批继续完成并落库，
+  坏项经 deferred 退避重试；手动预下载不启用该模式，仍向用户报校验错误。网络错误、非 404/410 的 HTTP 错误与
+  存储/配额错误仍按整批退避处理。
 - 主机静态根存在完整、自洽的新版渲染器核心（`rs_gsw_wasm_client.js`、`rs_gsw_wasm_bg.wasm`、`core-build`）时，
   经典与新版资源目录都会以 `?build=<rs_core_tree>` 列出这三项；手动“预下载新渲染器资源”和自动预下载均可缓存它们。
   `basis-worker.js` / `basis_transcoder.wasm` 因由 worker 原生取文件、绕过 IndexedDB 包装层，暂不列入。

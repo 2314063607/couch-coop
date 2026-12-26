@@ -328,6 +328,9 @@ written to disk.
   keys move to a deferred tail and are retried one at a time with the normal failure backoff after active items
   drain; a failing deferred item rotates behind its peers. Ordinary batch errors keep whole-batch backoff so a
   global storage or network outage does not sweep the catalog item by item.
+  Automatic drains also isolate a per-item length or SHA-256 validation mismatch: the healthy peer in the same
+  batch still finishes, while the bad key follows the same deferred/backoff path. Manual predownloads keep their
+  existing fail-fast validation error, and network, non-404/410 HTTP or storage/quota errors remain whole-batch.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.

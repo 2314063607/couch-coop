@@ -157,7 +157,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
       const scope = renderer === "stream" ? "host-cached-stream-resources" : "host-cached-resources";
       // pin=false keeps the 5 GiB budget from becoming permanently locked by background fills; manual pins win.
       const plan = await deps.precache({ scope, items: batch, totalBytes: batch.reduce((sum, i) => sum + i.bytes, 0) },
-        controller.signal, () => { }, { pin: false });
+        controller.signal, () => { }, { pin: false, isolateInvalid: true });
       controller.signal.throwIfAborted();
       if (plan.partial) {
         const present = new Set<string>();

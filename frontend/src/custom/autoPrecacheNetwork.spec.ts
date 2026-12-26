@@ -62,9 +62,9 @@ describe("auto precache through the real network wrapper", () => {
     let aborted = false;
     const realPrecache = precache;
     const precacheSpy = vi.fn((catalog: Catalog, signal: AbortSignal,
-      progress: (done: number, bytes: number) => void) => {
+      progress: (done: number, bytes: number) => void, options?: Parameters<typeof precache>[3]) => {
       signal.addEventListener("abort", () => { aborted = true; }, { once: true });
-      return realPrecache(catalog, signal, progress, { pin: false });
+      return realPrecache(catalog, signal, progress, options);
     });
     stopAuto = installAutoPrecache({
       loadCatalog: async (_signal, renderer = "classic") => catalogFor(renderer),
@@ -92,5 +92,33 @@ describe("auto precache through the real network wrapper", () => {
     // Give any fire-and-forget clone write a chance to land; a correct precache-owned request has none.
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(await readAsset(items[1]!.key)).toBeUndefined();
+  });
+
+  it("defers a stale item after auto prefetch isolates it and still caches its healthy peer", async () => {
+    const badUrl = "http://localhost/models/characters/BAD/icon?b=v1";
+    const goodUrl = "http://localhost/models/characters/GOOD/icon?b=v1";
+    const bad = { url: badUrl, key: assetKey(new URL(badUrl))!, bytes: 4 };
+    const good = { url: goodUrl, key: assetKey(new URL(goodUrl))!, bytes: 4 };
+    const nativeFetch = vi.fn(async (request: Request | URL | string) => {
+      const url = new URL(typeof request === "string" ? request : request instanceof URL ? request.href : request.url);
+      if (url.href === badUrl) return new Response(new Uint8Array(3), { status: 200 });
+      if (url.href === goodUrl) return new Response(new Uint8Array(4), { status: 200 });
+      return new Response("missing", { status: 404 });
+    });
+    vi.stubGlobal("fetch", nativeFetch as unknown as typeof fetch);
+    installNetwork(vi.fn());
+
+    stopAuto = installAutoPrecache({
+      loadCatalog: async (_signal, renderer = "classic") => renderer === "classic"
+        ? { scope: "host-cached-resources", items: [bad, good], totalBytes: 8 }
+        : { scope: "host-cached-stream-resources", items: [], totalBytes: 0 },
+      quietMs: 5,
+      postAbortQuietMs: 20
+    });
+
+    await vi.waitFor(async () => {
+      expect(await readAsset(good.key)).toBeDefined();
+    }, { timeout: 4_000, interval: 20 });
+    expect(await readAsset(bad.key)).toBeUndefined();
   });
 });

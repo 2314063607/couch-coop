@@ -80,6 +80,29 @@ describe("bulk resource cache", () => {
       new AbortController().signal, vi.fn())).rejects.toThrow("校验失败");
     expect(writeAsset).not.toHaveBeenCalled();
   });
+  it("isolates a stale or corrupt item for automatic prefetch while caching its healthy peer", async () => {
+    trackCacheWrites();
+    const fetcher = vi.fn(async (url: string) => url.includes("bad")
+      ? new Response(new Uint8Array(3))
+      : new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const bad = { ...item, key: "bad", url: "/custom/cache/res/bad?b=version", bytes: 4 };
+    const good = { ...item, key: "good", url: "/custom/cache/res/good?b=version", bytes: 4 };
+    const plan = await precache({ scope: "host-cached-resources", items: [bad, good], totalBytes: 8 },
+      new AbortController().signal, vi.fn(), { pin: false, isolateInvalid: true });
+    expect(plan).toMatchObject({ items: 1, partial: true });
+    expect(vi.mocked(writeAsset).mock.calls.map(call => call[0])).toEqual(["good"]);
+  });
+  it("does not isolate a server error even when automatic prefetch enables isolateInvalid", async () => {
+    const fetcher = vi.fn(async (url: string) => url.includes("bad")
+      ? new Response("failed", { status: 500 })
+      : new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+    const bad = { ...item, key: "bad", url: "/custom/cache/res/bad?b=version", bytes: 4 };
+    const good = { ...item, key: "good", url: "/custom/cache/res/good?b=version", bytes: 4 };
+    await expect(precache({ scope: "host-cached-resources", items: [bad, good], totalBytes: 8 },
+      new AbortController().signal, vi.fn(), { pin: false, isolateInvalid: true })).rejects.toThrow("500");
+  });
   it("skips cached resources on a repeat download", async () => {
     vi.mocked(ensureAsset).mockResolvedValue(true);
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
