@@ -1,4 +1,5 @@
 import { assetKey, readAsset, writeAsset } from "./assetCache";
+import { hasPrecacheRequestMarker } from "./precacheRequest";
 
 export type TrafficDelta = { http?: number; received?: number; sent?: number; saved?: number; hits?: number; compressed?: number };
 export const NETWORK_MAX_RETRIES = 2;
@@ -185,15 +186,17 @@ export function installNetwork(report: (delta: TrafficDelta) => void): void {
 
     let shared = inFlight.get(key);
     if (!shared) {
-      // Precache downloads hit /custom/cache/ URLs; any other cache-key miss is realtime asset demand.
-      if (!url.pathname.startsWith("/custom/cache/")) notifyRealtimeActivity();
+      // Catalog downloads belong to precache: they are not realtime demand, and precache writes only after
+      // validating length/hash. Marked requests cover /models and other catalog URLs outside /custom/cache/.
+      const precacheOwned = url.pathname.startsWith("/custom/cache/") || hasPrecacheRequestMarker(request);
+      if (!precacheOwned) notifyRealtimeActivity();
       const controller = new AbortController();
       const entry: SharedRequest = { controller, waiters: 0, promise: Promise.resolve(new Response()) };
       entry.promise = Promise.resolve().then(() => fetchShared(request, controller)).then(response => {
         const cacheControl = response.headers.get("Cache-Control") ?? "";
         const degraded = response.headers.get("X-Spine-Degraded");
         // Honor no-store and never persist a degraded single-frame stand-in as a real asset.
-        if (response.status === 200 && !cacheControl.toLowerCase().includes("no-store") &&
+        if (!precacheOwned && response.status === 200 && !cacheControl.toLowerCase().includes("no-store") &&
           !(degraded !== null && degraded !== "" && degraded !== "0")) {
           const copy = response.clone();
           void copy.arrayBuffer().then(bytes => writeAsset(key, {

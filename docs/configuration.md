@@ -334,6 +334,9 @@ written to disk.
   `GetSpineCatalog` entries plus a durable journal of still `spine://` keys the host has served, intersected with
   complete `SpineClipWire` cache blobs so predownload never triggers a bake and remembers material variants). The join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed
   `fetch` into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
+- Catalog downloads carry a same-origin precache marker. The fetch wrapper does not count marked requests as realtime
+  activity and does not speculatively persist their responses; precache remains the sole writer after length/hash checks.
+  This covers classic model icons as well as `/custom/cache/` entries for both renderers.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
   embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME

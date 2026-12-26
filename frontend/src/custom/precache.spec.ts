@@ -4,6 +4,7 @@ vi.mock("./assetCache", () => ({ cacheLimit: 5 * 1024 * 1024 * 1024, cacheLimitL
   cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
   readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
 import { cacheStats, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
+import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 import {
   loadCatalog,
   precache,
@@ -60,6 +61,16 @@ describe("bulk resource cache", () => {
     expect(writeAsset).not.toHaveBeenCalled();
     expect(readAsset).toHaveBeenCalledWith("key", { pin: true });
     expect(progress).toHaveBeenCalledWith(1, 4);
+  });
+  it("marks every catalog download as precache-owned", async () => {
+    trackCacheWrites();
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(new Uint8Array(4)));
+    vi.stubGlobal("fetch", fetcher);
+    await precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 },
+      new AbortController().signal, vi.fn());
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get(PRECACHE_REQUEST_HEADER))
+      .toBe(PRECACHE_REQUEST_VALUE);
   });
   it("does not call an evicted or failed write a completed pack", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(4))));

@@ -17,6 +17,7 @@ import {
   NETWORK_RETRY_BASE_DELAY_MS,
   subscribeRealtimeActivity
 } from "./network";
+import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 
 class FakeWebSocket extends EventTarget {
   static OPEN = 1;
@@ -260,6 +261,30 @@ describe("subscribeRealtimeActivity", () => {
       await (await fetch(`http://host/custom/cache/res/${hash}?b=v1`)).text();
       expect(nativeFetch).toHaveBeenCalledTimes(3);
       expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("leaves marked precache requests to precache: no realtime activity and no speculative cache write", async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeRealtimeActivity(listener);
+    const iconUrl = "http://host/models/characters/IRONCLAD/icon?b=v1";
+    try {
+      nativeFetch.mockResolvedValueOnce(new Response("icon", { status: 200 }));
+      const marked = await fetch(iconUrl, {
+        headers: { [PRECACHE_REQUEST_HEADER]: PRECACHE_REQUEST_VALUE }
+      });
+      expect(await marked.text()).toBe("icon");
+      expect(listener).not.toHaveBeenCalled();
+      expect(cache.writeAsset).not.toHaveBeenCalled();
+
+      // An ordinary runtime icon miss keeps both signals.
+      nativeFetch.mockResolvedValueOnce(new Response("icon", { status: 200 }));
+      const live = await fetch(iconUrl);
+      expect(await live.text()).toBe("icon");
+      expect(listener).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(cache.writeAsset).toHaveBeenCalledTimes(1));
     } finally {
       unsubscribe();
     }

@@ -1,4 +1,5 @@
 import { assetKey, cacheLimitLabel, cacheStats, getCacheLimit, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
+import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib/sha256";
 
 export type CatalogItem = { url: string; key: string; bytes: number };
@@ -114,7 +115,10 @@ async function downloadAttempt(url: string, signal: AbortSignal): Promise<{ body
   };
   armTimeout(PRECACHE_IDLE_TIMEOUT_MS);
   try {
-    const response = await raceWithAbort(fetch(url, { signal: controller.signal }), controller.signal);
+    const response = await raceWithAbort(fetch(url, {
+      signal: controller.signal,
+      headers: { [PRECACHE_REQUEST_HEADER]: PRECACHE_REQUEST_VALUE }
+    }), controller.signal);
     if (!response.ok) {
       throw new NonRetryableDownloadError(`资源下载失败（${response.status}），可再次点击继续`, response.status);
     }
