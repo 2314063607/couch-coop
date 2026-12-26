@@ -50,15 +50,23 @@ export function mirrorFontRegistration(family: string): FontRegistration | null 
 /** Keep the producer's existing FontFaceSet.load call observable in corpus diagnostics. */
 export function loadMirrorFont(fonts: FontFaceSet, font: string, text: string,
   family: string): Promise<FontFace[]> {
-  const result = fonts.load(font, text);
-  if (!corpusDiagnosticEnabled()) return result;
-  return result.then((faces) => {
-    const row = diagnosticRegistrations.get(family);
-    row?.loads.push({ font, text, loadedFaces: faces.map((face) => ({ family: face.family,
-      weight: face.weight, style: face.style, stretch: face.stretch, status: face.status })) });
-    return faces;
-  });
+  const runLoad = (): Promise<FontFace[]> => {
+    const result = fonts.load(font, text);
+    if (!corpusDiagnosticEnabled()) return result;
+    return result.then((faces) => {
+      const row = diagnosticRegistrations.get(family);
+      row?.loads.push({ font, text, loadedFaces: faces.map((face) => ({ family: face.family,
+        weight: face.weight, style: face.style, stretch: face.stretch, status: face.status })) });
+      return faces;
+    });
+  };
+  // Cached faces defer their @font-face rule until the IndexedDB blob is ready. Waiting for that rule before
+  // document.fonts.load guarantees the load never starts a native HTTP download on the original URL.
+  const pending = pendingFontBlobs.get(family);
+  return pending ? pending.then(runLoad, runLoad) : runLoad();
 }
+
+const pendingFontBlobs = new Map<string, Promise<void>>();
 
 /**
  * Register every face ONE NODE will ask for: its own, plus the three rich role faces.
@@ -155,18 +163,32 @@ function ensureFontFaceImpl(
   // resolved .ttf is one weight/style, so family↔weight is 1:1).
   const weightDecl = weight ? `font-weight:${weight};` : "";
   const styleDecl = style ? `font-style:${style};` : "";
-  const cssRule = `@font-face{font-family:"${cssEscape(family)}";src:url("${url}");${weightDecl}${styleDecl}font-display:swap;}`;
+  const buildRule = (sourceUrl: string) =>
+    `@font-face{font-family:"${cssEscape(family)}";src:url("${sourceUrl}");${weightDecl}${styleDecl}font-display:swap;}`;
+  const cssRule = buildRule(url);
   const textNode = document.createTextNode(cssRule);
-  styleEl.appendChild(textNode);
   if (assetKeyForUrl(url) !== null) {
-    // Synchronous injection keeps the family usable immediately and preserves diagnostic text; once the
-    // IndexedDB-backed fetch yields bytes, point the rule at the blob URL so font loads never hit the wire.
-    void resolveCachedImageBlobUrl(url).then((blobUrl) => {
-      if (blobUrl !== url && textNode.parentNode === styleEl && textNode.data.includes(url)) {
-        textNode.data = textNode.data.replace(`url("${url}")`, `url("${blobUrl}")`);
+    // Never put the network URL into a live <style>: the browser starts downloading a multi-MB font (e.g. 24 MB
+    // CJK OTF) as soon as text references the family, and swapping the URL later neither cancels that request
+    // nor avoids starving scene sync on a weak link. Read bytes through IndexedDB-backed fetch first, then
+    // attach a rule that only names the local blob: URL.
+    const targetStyle = styleEl;
+    const pending = resolveCachedImageBlobUrl(url).then((blobUrl) => {
+      if (textNode.parentNode !== targetStyle) {
+        textNode.data = buildRule(blobUrl);
+        targetStyle.appendChild(textNode);
+        fontInjectionVersion++;
       }
-    }, () => {});
+    }).then(() => undefined, () => undefined);
+    pendingFontBlobs.set(family, pending);
+    void pending.finally(() => {
+      if (pendingFontBlobs.get(family) === pending) pendingFontBlobs.delete(family);
+    });
+    if (diagEnabled) diagnosticRegistrations.set(family, { family, url,
+      weight: weight ?? null, style: style ?? null, cssRule: "", attempts: [{ url, weight: weight ?? null, style: style ?? null }], loads: [] });
+    return;
   }
+  styleEl.appendChild(textNode);
   if (diagEnabled) diagnosticRegistrations.set(family, { family, url,
     weight: weight ?? null, style: style ?? null, cssRule,
     attempts: [{ url, weight: weight ?? null, style: style ?? null }], loads: [] });
