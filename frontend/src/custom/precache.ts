@@ -15,8 +15,26 @@ export const PRECACHE_RETRY_BASE_DELAY_MS = 500;
 export const PRECACHE_RETRY_MAX_DELAY_MS = 4000;
 
 let manualRuns = 0;
-export function beginManualPrecache(): void { manualRuns++; }
-export function endManualPrecache(): void { manualRuns = Math.max(0, manualRuns - 1); }
+const manualListeners = new Set<() => void>();
+export function subscribeManualPrecache(listener: () => void): () => void {
+  manualListeners.add(listener);
+  return () => { manualListeners.delete(listener); };
+}
+function notifyManualPrecache(): void {
+  for (const listener of manualListeners) {
+    try { listener(); } catch { /* A gate subscriber must not break a download. */ }
+  }
+}
+export function beginManualPrecache(): void {
+  const before = manualRuns;
+  manualRuns++;
+  if (before === 0) notifyManualPrecache();
+}
+export function endManualPrecache(): void {
+  const before = manualRuns;
+  manualRuns = Math.max(0, manualRuns - 1);
+  if (before > 0 && manualRuns === 0) notifyManualPrecache();
+}
 export function isManualPrecacheRunning(): boolean { return manualRuns > 0; }
 
 class NonRetryableDownloadError extends Error {

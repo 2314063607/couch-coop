@@ -1,6 +1,9 @@
 import { existingAssetKeys, refreshCacheLimit, requestCachePersistence } from "./assetCache";
-import { isManualPrecacheRunning, loadCatalog, precache, type CacheRenderer, type CatalogItem } from "./precache";
-import { getMeasuredRttMs, subscribeRealtimeActivity } from "./network";
+import {
+  isManualPrecacheRunning, loadCatalog, precache, subscribeManualPrecache,
+  type CacheRenderer, type CatalogItem
+} from "./precache";
+import { getMeasuredRttMs, subscribeMeasuredRtt, subscribeRealtimeActivity } from "./network";
 import { whenAssetVersion } from "@/join/assetVersion";
 
 // Automatic background predownload paced by realtime-traffic quiet windows (one-shot debounce, never a poll).
@@ -18,13 +21,16 @@ export type AutoPrecacheDeps = {
   isManualRunning: () => boolean;
   persist: () => Promise<unknown>;
   subscribeActivity: (listener: () => void) => () => void;
+  subscribeManual: (listener: () => void) => () => void;
+  subscribeRtt: (listener: () => void) => () => void;
   getMeasuredRttMs: () => number | null;
   refreshLimit: () => Promise<unknown>;
 };
 
 const defaultDeps: AutoPrecacheDeps = {
   loadCatalog, precache, existingAssetKeys, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
-  subscribeActivity: subscribeRealtimeActivity, getMeasuredRttMs, refreshLimit: refreshCacheLimit
+  subscribeActivity: subscribeRealtimeActivity, subscribeManual: subscribeManualPrecache,
+  subscribeRtt: subscribeMeasuredRtt, getMeasuredRttMs, refreshLimit: refreshCacheLimit
 };
 
 export function pickAutoBatch(items: CatalogItem[], maxItems = AUTO_BATCH_MAX_ITEMS,
@@ -86,6 +92,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     Math.max(0, lastAbortAt + postAbortQuietMs - Date.now());
   const failureDelay = (): number => Math.min(AUTO_MAX_FAILURE_DELAY_MS,
     quietMs * 2 ** Math.min(6, Math.max(0, failures - 1)));
+  let gateBlocked = deps.isManualRunning() || highRtt();
 
   function clearTimer(): void {
     if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
@@ -150,13 +157,30 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     } catch {
       // Aborts (realtime traffic, hidden tab, offline, manual predownload) or transient errors keep
       // the pending queue for the next idle run and back off instead of hot-looping every 4 s.
-      failures += 1;
+      if (!controller.signal.aborted) failures += 1;
     } finally {
       if (batchAbort === controller) batchAbort = undefined;
       running = false;
-      if (!stopped && !satisfied) schedule(succeeded ? 0 : failureDelay());
+      if (!stopped && !satisfied) {
+        if (succeeded) schedule(0);
+        else if (controller.signal.aborted) schedule(quietMs);
+        else schedule(failureDelay());
+      }
     }
   }
+
+  const onGateChange = () => {
+    if (stopped) return;
+    const nowBlocked = deps.isManualRunning() || highRtt();
+    if (nowBlocked === gateBlocked) return;
+    gateBlocked = nowBlocked;
+    if (nowBlocked) {
+      clearTimer();
+      batchAbort?.abort();
+      return;
+    }
+    if (!satisfied) schedule(quietMs / 2);
+  };
 
   const onRealtimeActivity = () => {
     if (stopped) return;
@@ -204,6 +228,8 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
   win.addEventListener("keydown", onUserGesture, { once: true, passive: true, capture: true });
   connection?.addEventListener?.("change", onConnectionChange);
   const unsubscribeActivity = deps.subscribeActivity(onRealtimeActivity);
+  const unsubscribeManual = deps.subscribeManual(onGateChange);
+  const unsubscribeRtt = deps.subscribeRtt(onGateChange);
   whenAssetVersion(() => { satisfied = false; pending = undefined; schedule(quietMs); });
   schedule();
 
@@ -212,6 +238,8 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     clearTimer();
     batchAbort?.abort();
     unsubscribeActivity();
+    unsubscribeManual();
+    unsubscribeRtt();
     win.removeEventListener("offline", onOffline);
     win.removeEventListener("online", onOnline);
     doc.removeEventListener("visibilitychange", onVisibility);

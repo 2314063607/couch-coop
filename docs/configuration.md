@@ -320,7 +320,10 @@ written to disk.
   Keepalive and telemetry envelopes (`ping`, `pong`, `network-report`, vitals, host-access, session) do not reset
   the quiet window; real scene/stream WebSocket payloads and non-prefetch cache misses still abort the in-flight
   batch with a 6 s cooldown. It pauses when the passively measured ping RTT exceeds 120 ms, on offline, hidden tab,
-  `saveData` or 2G connections, and while a manual predownload is running. It never sends its own ping probes.
+  `saveData` or 2G connections, and while a manual predownload is running. Manual/RTT gate transitions abort an
+  in-flight batch immediately and resume after half a quiet window when cleared; RTT changes use a separate listener,
+  so pongs still never count as realtime activity, and cooperative aborts do not increase failure backoff. It never
+  sends its own ping probes.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.

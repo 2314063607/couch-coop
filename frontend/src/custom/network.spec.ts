@@ -15,6 +15,7 @@ import {
   installNetwork,
   isRealtimeSyncMessage,
   NETWORK_RETRY_BASE_DELAY_MS,
+  subscribeMeasuredRtt,
   subscribeRealtimeActivity
 } from "./network";
 import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
@@ -301,6 +302,40 @@ describe("subscribeRealtimeActivity", () => {
       socket.dispatchEvent(pong);
       expect(getMeasuredRttMs()).toBe(180);
     } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("reports changed RTT samples on a dedicated channel, never as realtime activity", () => {
+    const socket = new WebSocket("ws://host/host");
+    const rttListener = vi.fn();
+    const activityListener = vi.fn();
+    const unsubscribeRtt = subscribeMeasuredRtt(rttListener);
+    const unsubscribeActivity = subscribeRealtimeActivity(activityListener);
+    const nowSpy = vi.spyOn(performance, "now")
+      .mockReturnValueOnce(1_000).mockReturnValueOnce(1_080)
+      .mockReturnValueOnce(2_000).mockReturnValueOnce(2_050)
+      .mockReturnValueOnce(3_000).mockReturnValueOnce(3_050);
+    try {
+      socket.send(JSON.stringify({ type: "ping", t0: 1 }));
+      socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "pong", t0: 1 }) }));
+      expect(getMeasuredRttMs()).toBe(80);
+      expect(rttListener).toHaveBeenCalledTimes(1);
+
+      socket.send(JSON.stringify({ type: "ping", t0: 2 }));
+      socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "pong", t0: 2 }) }));
+      expect(getMeasuredRttMs()).toBe(50);
+      expect(rttListener).toHaveBeenCalledTimes(2);
+
+      // An unchanged sample is not a gate transition.
+      socket.send(JSON.stringify({ type: "ping", t0: 3 }));
+      socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "pong", t0: 3 }) }));
+      expect(getMeasuredRttMs()).toBe(50);
+      expect(rttListener).toHaveBeenCalledTimes(2);
+      expect(activityListener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribeRtt();
+      unsubscribeActivity();
       nowSpy.mockRestore();
     }
   });

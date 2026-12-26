@@ -15,6 +15,7 @@ const NON_SYNC_MESSAGE_TYPES = new Set([
 ]);
 
 const realtimeListeners = new Set<() => void>();
+const measuredRttListeners = new Set<() => void>();
 const pendingPings = new Map<number, number>();
 let lastMeasuredRttMs: number | null = null;
 
@@ -22,6 +23,12 @@ let lastMeasuredRttMs: number | null = null;
 export function subscribeRealtimeActivity(listener: () => void): () => void {
   realtimeListeners.add(listener);
   return () => { realtimeListeners.delete(listener); };
+}
+
+/** Subscribe to changed RTT samples without treating the pong that carried them as realtime work. */
+export function subscribeMeasuredRtt(listener: () => void): () => void {
+  measuredRttListeners.add(listener);
+  return () => { measuredRttListeners.delete(listener); };
 }
 
 /** Latest network RTT passively observed from existing ping/pong frames (never sends a probe itself). */
@@ -32,6 +39,12 @@ export function getMeasuredRttMs(): number | null {
 function notifyRealtimeActivity(): void {
   for (const listener of realtimeListeners) {
     try { listener(); } catch { /* A subscriber failure must never disrupt network delivery. */ }
+  }
+}
+
+function notifyMeasuredRtt(): void {
+  for (const listener of measuredRttListeners) {
+    try { listener(); } catch { /* A gate subscriber must not disrupt ping/pong handling. */ }
   }
 }
 
@@ -55,7 +68,10 @@ function observePongRtt(data: unknown): void {
     pendingPings.delete(pong.t0);
     if (pong.mainThread !== true) {
       const rtt = performance.now() - sentAt;
-      if (rtt >= 0 && rtt < 30_000) lastMeasuredRttMs = rtt;
+      if (rtt >= 0 && rtt < 30_000 && rtt !== lastMeasuredRttMs) {
+        lastMeasuredRttMs = rtt;
+        notifyMeasuredRtt();
+      }
     }
   } catch { /* Ignore non-JSON control payloads. */ }
 }

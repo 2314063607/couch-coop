@@ -6,10 +6,13 @@ vi.mock("./assetCache", () => ({ cacheLimit: 5 * 1024 * 1024 * 1024, cacheLimitL
 import { cacheStats, ensureAsset, refreshCacheLimit, writeAsset } from "./assetCache";
 import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 import {
+  beginManualPrecache,
+  endManualPrecache,
   loadCatalog,
   precache,
   PRECACHE_IDLE_TIMEOUT_MS,
-  PRECACHE_REQUEST_TIMEOUT_MS
+  PRECACHE_REQUEST_TIMEOUT_MS,
+  subscribeManualPrecache
 } from "./precache";
 describe("bulk resource cache", () => {
   const item = { url: "/custom/cache/res/hash?b=version", key: "key", bytes: 4 };
@@ -43,6 +46,24 @@ describe("bulk resource cache", () => {
     expect((await loadCatalog(undefined, "classic")).items).toEqual([spineStill]);
     fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [modelIcon], totalBytes: 4 }));
     await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
+  });
+  it("notifies manual gate subscribers only on the first begin and last end", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeManualPrecache(listener);
+    try {
+      beginManualPrecache();
+      beginManualPrecache();
+      expect(listener).toHaveBeenCalledTimes(1);
+      endManualPrecache();
+      expect(listener).toHaveBeenCalledTimes(1);
+      endManualPrecache();
+      expect(listener).toHaveBeenCalledTimes(2);
+      endManualPrecache();
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      endManualPrecache();
+    }
   });
   it("rejects a stream resource with the wrong SHA-256 before caching it", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(4))));

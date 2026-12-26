@@ -29,6 +29,27 @@ function activityHarness() {
   };
 }
 
+function gateHarness() {
+  let manualListener: (() => void) | undefined;
+  let rttListener: (() => void) | undefined;
+  const unsubscribeManual = vi.fn();
+  const unsubscribeRtt = vi.fn();
+  return {
+    emitManual: () => { manualListener?.(); },
+    emitRtt: () => { rttListener?.(); },
+    subscribeManual: vi.fn((listener: () => void) => {
+      manualListener = listener;
+      return () => { manualListener = undefined; unsubscribeManual(); };
+    }),
+    subscribeRtt: vi.fn((listener: () => void) => {
+      rttListener = listener;
+      return () => { rttListener = undefined; unsubscribeRtt(); };
+    }),
+    unsubscribeManual,
+    unsubscribeRtt
+  };
+}
+
 const catalogOf = (items: ReturnType<typeof item>[]) => async (
   _signal?: AbortSignal, renderer = "classic"
 ) => ({
@@ -334,6 +355,160 @@ describe("auto background predownload", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(10_000);
       expect(precache).not.toHaveBeenCalled();
+    } finally { stop(); }
+  });
+
+  it("resumes after a manual predownload ends without waiting for another activity event", async () => {
+    let manual = true;
+    const gates = gateHarness();
+    const precache = vi.fn(async (catalog: { items: { key: string }[] }) => ({
+      items: catalog.items.length, bytes: 0, totalItems: catalog.items.length, totalBytes: 0, partial: false
+    }));
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      existingAssetKeys: async () => new Set(),
+      isManualRunning: () => manual,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      subscribeManual: gates.subscribeManual,
+      subscribeRtt: gates.subscribeRtt,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(precache).not.toHaveBeenCalled();
+      manual = false;
+      gates.emitManual();
+      await vi.advanceTimersByTimeAsync(49);
+      expect(precache).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+    expect(gates.unsubscribeManual).toHaveBeenCalledTimes(1);
+    expect(gates.unsubscribeRtt).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts an in-flight batch when manual predownload starts and resumes after it ends", async () => {
+    let manual = false;
+    const gates = gateHarness();
+    const signals: AbortSignal[] = [];
+    const precache = vi.fn((_catalog: unknown, signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      signals.push(signal!);
+      const fail = () => reject(new DOMException("aborted", "AbortError"));
+      if (signal?.aborted) fail();
+      else signal?.addEventListener("abort", fail, { once: true });
+    }));
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      existingAssetKeys: async () => new Set(),
+      isManualRunning: () => manual,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      subscribeManual: gates.subscribeManual,
+      subscribeRtt: gates.subscribeRtt,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+      manual = true;
+      gates.emitManual();
+      expect(signals[0]!.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+      manual = false;
+      gates.emitManual();
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
+  it("pauses and resumes on RTT gate changes without treating low RTT updates as activity", async () => {
+    let rtt = 180;
+    const gates = gateHarness();
+    const precache = vi.fn(async (catalog: { items: { key: string }[] }) => ({
+      items: catalog.items.length, bytes: 0, totalItems: catalog.items.length, totalBytes: 0, partial: false
+    }));
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      existingAssetKeys: async () => new Set(),
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      subscribeManual: gates.subscribeManual,
+      subscribeRtt: gates.subscribeRtt,
+      getMeasuredRttMs: () => rtt
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(precache).not.toHaveBeenCalled();
+      rtt = 80;
+      gates.emitRtt();
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(1);
+
+      // Once satisfied, low-RTT samples neither reset anything nor run a catalog check.
+      rtt = 40;
+      gates.emitRtt();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(precache).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it("does not let cooperative gate aborts inflate the backoff for a real failure", async () => {
+    let manual = false;
+    const gates = gateHarness();
+    const signals: AbortSignal[] = [];
+    const precache = vi.fn((_catalog: unknown, signal?: AbortSignal) => {
+      if (signals.length === 0) {
+        return new Promise((_resolve, reject) => {
+          signals.push(signal!);
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        });
+      }
+      return Promise.reject(new Error("real failure"));
+    });
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: catalogOf([item("a")]) as never,
+      precache: precache as never,
+      existingAssetKeys: async () => new Set(),
+      isManualRunning: () => manual,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      subscribeManual: gates.subscribeManual,
+      subscribeRtt: gates.subscribeRtt,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks();
+      manual = true;
+      gates.emitManual();
+      expect(signals[0]!.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+      manual = false;
+      gates.emitManual();
+      await vi.advanceTimersByTimeAsync(50);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(2); // the first real failure
+      await vi.advanceTimersByTimeAsync(99);
+      expect(precache).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(3);
     } finally { stop(); }
   });
 });
