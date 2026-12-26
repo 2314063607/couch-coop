@@ -338,6 +338,9 @@ written to disk.
 - Catalog downloads carry a same-origin precache marker. The fetch wrapper does not count marked requests as realtime
   activity and does not speculatively persist their responses; precache remains the sole writer after length/hash checks.
   This covers classic model icons as well as `/custom/cache/` entries for both renderers.
+- Precache pin/recency updates and its final retention check use a metadata-only operation that verifies both the
+  asset key and its size row without loading the stored bytes. Full `readAsset` reads remain reserved for serving
+  resources to the renderer.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
   embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME

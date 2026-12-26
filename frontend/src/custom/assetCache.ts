@@ -241,6 +241,41 @@ export async function readAsset(key: string, options: { pin?: boolean; touch?: b
     });
   } catch { return undefined; }
 }
+
+/**
+ * Pin or refresh an existing entry using metadata only. Both records must exist; no asset bytes are read.
+ * Returns true once both records were observed, even if the metadata-only write later fails, so an intact
+ * cached value is never turned into a network miss. `touch:false` suppresses recency writes.
+ */
+export async function ensureAsset(key: string, options: { pin?: boolean; touch?: boolean } = {}): Promise<boolean> {
+  try {
+    const database = await db();
+    return await new Promise<boolean>(resolve => {
+      const tx = database.transaction(["assets", "sizes"], "readwrite");
+      const assetRequest = tx.objectStore("assets").getKey(key);
+      const sizeRequest = tx.objectStore("sizes").get(key);
+      let assetPresent = false;
+      let size: SizeEntry | undefined;
+      let pending = 2;
+      let observed = false;
+      const ready = () => {
+        if (--pending) return;
+        if (!assetPresent || !size) return;
+        observed = true;
+        const alreadyPinned = size.pinned === true;
+        const pinned = options.pin === true || alreadyPinned;
+        // `touch:false` suppresses recency, not an explicit pin request. Only update metadata when needed.
+        if (options.touch === false && (!options.pin || alreadyPinned)) return;
+        tx.objectStore("sizes").put({ size: size.size, used: nextUsed(), pinned } satisfies SizeEntry, key);
+      };
+      assetRequest.onsuccess = () => { assetPresent = assetRequest.result !== undefined; ready(); };
+      sizeRequest.onsuccess = () => { size = sizeRequest.result as SizeEntry | undefined; ready(); };
+      tx.oncomplete = () => resolve(observed);
+      // A metadata write failure must not hide bytes that were already present.
+      tx.onerror = tx.onabort = () => resolve(observed);
+    });
+  } catch { return false; }
+}
 // Existence-only check against the small metadata store: never loads the resource byte array into memory.
 export async function hasAsset(key: string): Promise<boolean> {
   try {

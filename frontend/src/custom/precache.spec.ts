@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./assetCache", () => ({ cacheLimit: 5 * 1024 * 1024 * 1024, cacheLimitLabel: "5 GiB",
   getCacheLimit: () => 5 * 1024 * 1024 * 1024, refreshCacheLimit: vi.fn(async () => 5 * 1024 * 1024 * 1024),
   cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
-  readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
-import { cacheStats, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
+  ensureAsset: vi.fn(async () => false), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
+import { cacheStats, ensureAsset, refreshCacheLimit, writeAsset } from "./assetCache";
 import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 import {
   loadCatalog,
@@ -17,15 +17,13 @@ describe("bulk resource cache", () => {
     vi.clearAllMocks();
     vi.mocked(cacheStats).mockResolvedValue({ bytes: 0, count: 0 });
     vi.mocked(refreshCacheLimit).mockResolvedValue(5 * 1024 * 1024 * 1024);
-    vi.mocked(readAsset).mockResolvedValue(undefined);
+    vi.mocked(ensureAsset).mockResolvedValue(false);
     vi.mocked(writeAsset).mockResolvedValue(undefined);
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   function trackCacheWrites(): void {
     const stored = new Set<string>();
-    vi.mocked(readAsset).mockImplementation(async key => stored.has(key)
-      ? { bytes: new ArrayBuffer(4), type: "application/octet-stream", used: 1 }
-      : undefined);
+    vi.mocked(ensureAsset).mockImplementation(async key => stored.has(key));
     vi.mocked(writeAsset).mockImplementation(async key => { stored.add(key); });
   }
   it("loads the selected renderer catalog and rejects mixed resource paths", async () => {
@@ -53,13 +51,14 @@ describe("bulk resource cache", () => {
     expect(writeAsset).not.toHaveBeenCalled();
   });
   it("skips cached resources on a repeat download", async () => {
-    vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
+    vi.mocked(ensureAsset).mockResolvedValue(true);
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     const progress = vi.fn();
     await precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, progress);
     expect(fetcher).not.toHaveBeenCalled();
     expect(writeAsset).not.toHaveBeenCalled();
-    expect(readAsset).toHaveBeenCalledWith("key", { pin: true });
+    expect(ensureAsset).toHaveBeenCalledWith("key", { pin: true });
+    expect(ensureAsset).toHaveBeenCalledWith("key", { pin: true, touch: false });
     expect(progress).toHaveBeenCalledWith(1, 4);
   });
   it("marks every catalog download as precache-owned", async () => {
@@ -79,7 +78,7 @@ describe("bulk resource cache", () => {
     expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true, true, 5 * 1024 ** 3);
   });
   it("keeps the catalog prefix that fits and reports a partial plan", async () => {
-    vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
+    vi.mocked(ensureAsset).mockResolvedValue(true);
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     const first = { ...item, key: "first", bytes: 5_000_000_000 };
     const second = { ...item, key: "second", bytes: 1_000_000_000 };
@@ -88,9 +87,9 @@ describe("bulk resource cache", () => {
       new AbortController().signal, vi.fn(), { onPlan });
     expect(plan).toEqual({ items: 1, bytes: 5_000_000_000, totalItems: 2, totalBytes: 6_000_000_000, partial: true });
     expect(onPlan).toHaveBeenCalledWith(plan);
-    expect(readAsset).toHaveBeenCalledTimes(2);
-    expect(readAsset).toHaveBeenCalledWith("first", { pin: true });
-    expect(readAsset).not.toHaveBeenCalledWith("second", expect.anything());
+    expect(ensureAsset).toHaveBeenCalledTimes(2);
+    expect(ensureAsset).toHaveBeenCalledWith("first", { pin: true });
+    expect(ensureAsset).not.toHaveBeenCalledWith("second", expect.anything());
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("skips an oversized item to keep fitting smaller items and tolerates evicted 404 items", async () => {
@@ -242,6 +241,8 @@ describe("bulk resource cache", () => {
     await expect(run).resolves.toMatchObject({ items: 5, bytes: 20, partial: false });
 
     expect(maxActive).toBe(2);
+    expect(ensureAsset).toHaveBeenCalledWith("key-0", { pin: true });
+    expect(ensureAsset).toHaveBeenCalledWith("key-0", { pin: true, touch: false });
     expect(progress).toHaveBeenCalledTimes(6);
     expect(progress.mock.calls[0]).toEqual([0, 0]);
     expect(progress.mock.calls.at(-1)).toEqual([5, 20]);

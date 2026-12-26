@@ -1,4 +1,4 @@
-import { assetKey, cacheLimitLabel, cacheStats, getCacheLimit, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
+import { assetKey, cacheLimitLabel, cacheStats, ensureAsset, getCacheLimit, refreshCacheLimit, writeAsset } from "./assetCache";
 import { PRECACHE_REQUEST_HEADER, PRECACHE_REQUEST_VALUE } from "./precacheRequest";
 import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib/sha256";
 
@@ -196,7 +196,7 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
   for (const item of selected) {
     signal.throwIfAborted();
     // Touch and pin every surviving item before new downloads can evict anything.
-    if (await readAsset(item.key, { pin })) { present.add(item.key); done++; bytes += item.bytes; }
+    if (await ensureAsset(item.key, { pin })) { present.add(item.key); done++; bytes += item.bytes; }
   }
   progress(done, bytes);
   const missing = selected.filter(item => !present.has(item.key));
@@ -252,7 +252,7 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
   for (const item of selected) {
     if (skipped.has(item.key)) continue;
     signal.throwIfAborted();
-    if (await readAsset(item.key, { pin, touch: false })) kept.push(item);
+    if (await ensureAsset(item.key, { pin, touch: false })) kept.push(item);
     else throw new Error("部分缓存未能保留，请检查浏览器空间后重试");
   }
   if (kept.length === plan.items && !plan.partial) return plan;

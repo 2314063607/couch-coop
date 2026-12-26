@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 
 let cache: typeof import("./assetCache");
 
@@ -9,7 +9,7 @@ beforeEach(async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   cache = await import("./assetCache");
 });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function resource(size: number, used: number): { bytes: ArrayBuffer; type: string; used: number } {
   return { bytes: new Uint8Array(size).buffer, type: "application/octet-stream", used };
@@ -28,6 +28,33 @@ function deleteDatabase(factory: IDBFactory): Promise<void> {
     const request = factory.deleteDatabase("couchcoop-assets");
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
+  });
+}
+
+function readSizeRow(key: string): Promise<{ size: number; used: number; pinned?: boolean } | undefined> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("couchcoop-assets");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      const request = database.transaction("sizes").objectStore("sizes").get(key);
+      request.onsuccess = () => { database.close(); resolve(request.result); };
+      request.onerror = () => { database.close(); reject(request.error); };
+    };
+  });
+}
+
+function deleteStoreRow(store: "assets" | "sizes", key: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("couchcoop-assets");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const database = open.result;
+      const tx = database.transaction(store, "readwrite");
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = () => { database.close(); resolve(); };
+      tx.onerror = tx.onabort = () => { database.close(); reject(tx.error); };
+    };
   });
 }
 
@@ -80,6 +107,7 @@ describe("persistent resource keys", () => {
     vi.stubGlobal("indexedDB", undefined);
     const unavailable = await import("./assetCache");
     expect(await unavailable.readAsset("missing")).toBeUndefined();
+    expect(await unavailable.ensureAsset("missing")).toBe(false);
   });
 });
 
@@ -154,6 +182,58 @@ describe("cache retention", () => {
     await cache.writeAsset("game", resource(6, 2), false, false, 8);
     expect(await cache.readAsset("old")).toBeDefined();
     expect(await cache.readAsset("game")).toBeUndefined();
+  });
+
+  it("pins and protects an existing asset from metadata only, without reading its full value", async () => {
+    await cache.writeAsset("old", resource(4, 1), true, false, 8);
+    const originalGet = IDBObjectStore.prototype.get;
+    const readStores: string[] = [];
+    const getSpy = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore, query: IDBValidKey | IDBKeyRange
+    ) {
+      readStores.push(this.name);
+      return originalGet.call(this, query);
+    });
+    expect(await cache.ensureAsset("old", { pin: true })).toBe(true);
+    expect(readStores).not.toContain("assets");
+    expect(readStores).toContain("sizes");
+    getSpy.mockRestore();
+
+    const row = await readSizeRow("old");
+    expect(row?.pinned).toBe(true);
+    expect(row?.used).toBeGreaterThan(1);
+    await cache.writeAsset("game", resource(6, 2), false, false, 8);
+    expect(await cache.readAsset("old")).toBeDefined();
+    expect(await cache.readAsset("game")).toBeUndefined();
+  });
+
+  it("leaves recency untouched for touch:false and honors an explicit pin without re-touching a pinned entry", async () => {
+    await cache.writeAsset("entry", resource(4, 10), true, false);
+    const before = await readSizeRow("entry");
+    expect(before?.pinned).not.toBe(true);
+
+    expect(await cache.ensureAsset("entry", { pin: false, touch: false })).toBe(true);
+    expect(await readSizeRow("entry")).toEqual(before);
+
+    expect(await cache.ensureAsset("entry", { pin: true, touch: false })).toBe(true);
+    const pinned = await readSizeRow("entry");
+    expect(pinned?.pinned).toBe(true);
+    expect(pinned?.size).toBe(4);
+
+    expect(await cache.ensureAsset("entry", { pin: true, touch: false })).toBe(true);
+    expect((await readSizeRow("entry"))?.used).toBe(pinned?.used);
+    expect(await cache.ensureAsset("entry", { pin: false, touch: true })).toBe(true);
+    expect((await readSizeRow("entry"))?.used).toBeGreaterThan(pinned!.used);
+  });
+
+  it("does not report an entry as present when either the asset or its size row is missing", async () => {
+    await cache.writeAsset("no-asset", resource(4, 1), true, false);
+    await deleteStoreRow("assets", "no-asset");
+    expect(await cache.ensureAsset("no-asset")).toBe(false);
+
+    await cache.writeAsset("no-size", resource(4, 2), true, false);
+    await deleteStoreRow("sizes", "no-size");
+    expect(await cache.ensureAsset("no-size")).toBe(false);
   });
 
   it("reports present keys from one bulk metadata read and treats empty requests as empty", async () => {
