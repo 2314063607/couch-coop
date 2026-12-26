@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   cacheStats: vi.fn(),
   cachePersistenceState: vi.fn(),
   requestCachePersistence: vi.fn(),
+  refreshCacheLimit: vi.fn(async () => 5 * 1024 ** 3),
+  subscribeCacheLimit: vi.fn(),
   clearAssetCache: vi.fn(),
   subscribeCacheStats: vi.fn(),
   loadCatalog: vi.fn(),
@@ -16,6 +18,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./assetCache", () => ({
   cacheLimit: 5 * 1024 * 1024 * 1024,
   cacheLimitLabel: "5 GiB",
+  refreshCacheLimit: mocks.refreshCacheLimit,
+  subscribeCacheLimit: mocks.subscribeCacheLimit,
   cacheStats: mocks.cacheStats,
   cachePersistenceState: mocks.cachePersistenceState,
   requestCachePersistence: mocks.requestCachePersistence,
@@ -28,6 +32,8 @@ vi.mock("./precache", () => ({ loadCatalog: mocks.loadCatalog, precache: mocks.p
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.cacheStats.mockResolvedValue({ bytes: 10 * 1048576, count: 2 });
+  mocks.refreshCacheLimit.mockResolvedValue(5 * 1024 ** 3);
+  mocks.subscribeCacheLimit.mockReturnValue(() => {});
   mocks.cachePersistenceState.mockResolvedValue("persistent");
   mocks.requestCachePersistence.mockResolvedValue("persistent");
   mocks.clearAssetCache.mockResolvedValue(undefined);
@@ -41,19 +47,25 @@ describe("CacheDownloadPanel", () => {
   it("shows the current cache size and persistence protection", async () => {
     const wrapper = mount(CacheDownloadPanel);
     await flushPromises();
-    expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 5 GiB");
+    expect(wrapper.text()).toContain("网页缓存 10.0 MiB / 5 GiB（随浏览器可用配额动态调整）。");
     expect(wrapper.get('[data-testid="cache-persistence"]').text()).toContain("已启用持久存储保护");
     expect(wrapper.get('[data-testid="clear-cache"]').attributes("disabled")).toBeUndefined();
   });
 
   it("updates the displayed cache size when background predownloads add entries", async () => {
     let notify: ((stats: { bytes: number; count: number }) => void) | undefined;
+    let limitListener: (limit: number) => void = () => {};
     mocks.subscribeCacheStats.mockImplementation((listener: typeof notify) => { notify = listener; return () => {}; });
+    mocks.subscribeCacheLimit.mockImplementation((listener: (limit: number) => void) => { limitListener = listener; return () => {}; });
     const wrapper = mount(CacheDownloadPanel);
     await flushPromises();
     notify?.({ bytes: 50 * 1048576, count: 5 });
     await nextTick();
-    expect(wrapper.text()).toContain("网页缓存 50.0 MiB / 5 GiB");
+    expect(wrapper.text()).toContain("网页缓存 50.0 MiB / 5 GiB（随浏览器可用配额动态调整）。");
+    const { cacheLimitLabel: label } = await import("./assetCache");
+    limitListener(8 * 1024 ** 3);
+    await nextTick();
+    expect(wrapper.text()).toContain(`网页缓存 50.0 MiB / ${label}（随浏览器可用配额动态调整）。`);
     wrapper.unmount();
   });
 
@@ -64,6 +76,7 @@ describe("CacheDownloadPanel", () => {
     await button!.trigger("click");
     await flushPromises();
     expect(mocks.requestCachePersistence).toHaveBeenCalledOnce();
+    expect(mocks.refreshCacheLimit).toHaveBeenCalledOnce();
     expect(mocks.loadCatalog).toHaveBeenCalledOnce();
     expect(mocks.precache).toHaveBeenCalledOnce();
   });

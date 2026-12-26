@@ -1,4 +1,4 @@
-import { hasAsset, requestCachePersistence } from "./assetCache";
+import { hasAsset, refreshCacheLimit, requestCachePersistence } from "./assetCache";
 import { isManualPrecacheRunning, loadCatalog, precache, type CacheRenderer, type CatalogItem } from "./precache";
 import { getMeasuredRttMs, subscribeRealtimeActivity } from "./network";
 import { whenAssetVersion } from "@/join/assetVersion";
@@ -19,11 +19,12 @@ export type AutoPrecacheDeps = {
   persist: () => Promise<unknown>;
   subscribeActivity: (listener: () => void) => () => void;
   getMeasuredRttMs: () => number | null;
+  refreshLimit: () => Promise<unknown>;
 };
 
 const defaultDeps: AutoPrecacheDeps = {
   loadCatalog, precache, hasAsset, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
-  subscribeActivity: subscribeRealtimeActivity, getMeasuredRttMs
+  subscribeActivity: subscribeRealtimeActivity, getMeasuredRttMs, refreshLimit: refreshCacheLimit
 };
 
 export function pickAutoBatch(items: CatalogItem[], maxItems = AUTO_BATCH_MAX_ITEMS,
@@ -121,7 +122,10 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     batchAbort = controller;
     let succeeded = false;
     try {
-      if (pending === undefined) pending = await loadMissing(controller.signal);
+      if (pending === undefined) {
+        await deps.refreshLimit();
+        pending = await loadMissing(controller.signal);
+      }
       if (stopped || controller.signal.aborted) return;
       if (pending.length === 0) { satisfied = true; succeeded = true; return; }
       const batch = pickAutoBatch(pending);

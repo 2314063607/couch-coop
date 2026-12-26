@@ -54,11 +54,46 @@ function notifyCacheStats(stats: CacheStats): void {
     try { listener(stats); } catch { /* A UI subscriber must not break a cache write. */ }
   }
 }
-// The host's managed caches are capped at 4 GiB; leave the browser ceiling above that so a
-// predownload is not truncated before the host's own catalog ends, while the storage estimate
-// check in precache still enforces the browser's real quota.
-export const cacheLimit = 5 * 1024 * 1024 * 1024;
-export const cacheLimitLabel = `${cacheLimit / (1024 * 1024 * 1024)} GiB`;
+// Browser quota is dynamic: aim for 8 GiB, but leave headroom for other site data and never claim more
+// than this browser actually grants. The 5 GiB floor keeps the cap useful when StorageManager is missing
+// or its estimate is unavailable.
+export const CACHE_CEILING_BYTES = 8 * 1024 * 1024 * 1024;
+export const CACHE_MIN_LIMIT_BYTES = 5 * 1024 * 1024 * 1024;
+export const CACHE_RESERVE_BYTES = 512 * 1024 * 1024;
+const cacheLimitListeners = new Set<(limit: number) => void>();
+let currentCacheLimit = CACHE_MIN_LIMIT_BYTES;
+export let cacheLimit = CACHE_MIN_LIMIT_BYTES;
+export let cacheLimitLabel = formatCacheLimit(cacheLimit);
+
+function formatCacheLimit(bytes: number): string {
+  return `${Number((bytes / (1024 * 1024 * 1024)).toFixed(1))} GiB`;
+}
+export function getCacheLimit(): number { return currentCacheLimit; }
+export function subscribeCacheLimit(listener: (limit: number) => void): () => void {
+  cacheLimitListeners.add(listener);
+  return () => { cacheLimitListeners.delete(listener); };
+}
+function setCacheLimit(limit: number): void {
+  if (limit === currentCacheLimit) return;
+  currentCacheLimit = limit;
+  cacheLimit = limit;
+  cacheLimitLabel = formatCacheLimit(limit);
+  for (const listener of cacheLimitListeners) {
+    try { listener(limit); } catch { /* A UI subscriber must not break a cache refresh. */ }
+  }
+}
+/** Recompute this page's own cache ceiling from the browser's current quota. */
+export async function refreshCacheLimit(): Promise<number> {
+  let limit = CACHE_MIN_LIMIT_BYTES;
+  try {
+    const estimate = await globalThis.navigator?.storage?.estimate();
+    if (typeof estimate?.quota === "number" && Number.isFinite(estimate.quota) && estimate.quota > 0) {
+      limit = Math.max(CACHE_MIN_LIMIT_BYTES, Math.min(CACHE_CEILING_BYTES, estimate.quota - CACHE_RESERVE_BYTES));
+    }
+  } catch { /* Keep the conservative floor when the storage API is unavailable. */ }
+  setCacheLimit(limit);
+  return limit;
+}
 const databaseName = "couchcoop-assets";
 const databaseVersion = 3;
 const totalsKey = "totals";
@@ -238,7 +273,7 @@ export async function cacheStats(): Promise<{ bytes: number; count: number }> {
   });
 }
 export async function writeAsset(key: string, entry: Entry, strict = false, pin = false,
-  limit = cacheLimit): Promise<void> {
+  limit = currentCacheLimit): Promise<void> {
   if (entry.bytes.byteLength > limit) { if (strict) throw new Error("资源超过缓存容量"); return; }
   try {
     const database = await db();

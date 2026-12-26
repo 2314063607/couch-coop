@@ -1,4 +1,4 @@
-import { assetKey, cacheLimit, cacheLimitLabel, cacheStats, readAsset, writeAsset } from "./assetCache";
+import { assetKey, cacheLimitLabel, cacheStats, getCacheLimit, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
 import { sha256Hex } from "../../../../godot-scenewire/render-stream/scripts/lib/sha256";
 
 export type CatalogItem = { url: string; key: string; bytes: number };
@@ -153,7 +153,8 @@ export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer 
     const url = new URL(item.url, location.href);
     const allowedPath = renderer === "stream"
       ? url.pathname.startsWith("/custom/cache/stream/")
-      : url.pathname.startsWith("/custom/cache/res/") || (url.pathname.startsWith("/models/") && url.searchParams.has("b"));
+      : url.pathname.startsWith("/custom/cache/res/") || (url.pathname.startsWith("/models/") && url.searchParams.has("b"))
+        || (url.pathname.startsWith("/spines/") && url.searchParams.get("still") === "1" && url.searchParams.has("b"));
     if (url.origin !== location.origin || !allowedPath
       || assetKey(url) !== item.key || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error("主机资源目录无效");
     if (seen.has(item.key)) return false;
@@ -161,7 +162,7 @@ export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer 
   });
   return { ...value, items, totalBytes: items.reduce((sum, item) => sum + item.bytes, 0) };
 }
-export function selectCatalogItems(items: CatalogItem[], limit = cacheLimit): CatalogItem[] {
+export function selectCatalogItems(items: CatalogItem[], limit = getCacheLimit()): CatalogItem[] {
   const selected: CatalogItem[] = [];
   let bytes = 0;
   for (const item of items) {
@@ -175,11 +176,11 @@ export function selectCatalogItems(items: CatalogItem[], limit = cacheLimit): Ca
 
 export async function precache(catalog: Catalog, signal: AbortSignal,
   progress: (done: number, bytes: number) => void, options: PrecacheOptions = {}): Promise<PrecachePlan> {
-  const limit = options.limit ?? cacheLimit;
+  const limit = options.limit ?? await refreshCacheLimit();
   const pin = options.pin ?? true;
   const selected = selectCatalogItems(catalog.items, limit);
   if (selected.length === 0 && catalog.items.length > 0)
-    throw new Error(`这份资源目录超过 ${limit === cacheLimit ? cacheLimitLabel : `${limit} 字节`} 缓存上限，无法保留任何资源`);
+    throw new Error(`这份资源目录超过 ${limit === getCacheLimit() ? cacheLimitLabel : `${limit} 字节`} 缓存上限，无法保留任何资源`);
   const totalBytes = catalog.items.reduce((sum, item) => sum + item.bytes, 0);
   const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0);
   const plan: PrecachePlan = { items: selected.length, bytes: selectedBytes,
@@ -222,8 +223,7 @@ export async function precache(catalog: Catalog, signal: AbortSignal,
           if (body.byteLength !== item.bytes) throw new Error("主机资源已变化，请刷新资源目录");
           if (item.key.startsWith("sha256/") && sha256Hex(new Uint8Array(body)) !== item.key.slice(7))
             throw new Error("新渲染器资源校验失败，请重新下载");
-          if (limit === cacheLimit) await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin);
-          else await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin, limit);
+          await writeAsset(item.key, { bytes: body, type, used: Date.now() }, true, pin, limit);
         } catch (error) {
           // A catalog item evicted on the host (404/410) must not abort unrelated items in the same pack.
           if (error instanceof NonRetryableDownloadError && (error.status === 404 || error.status === 410)) {

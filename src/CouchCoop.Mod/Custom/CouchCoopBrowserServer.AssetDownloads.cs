@@ -1,9 +1,12 @@
+using System.Linq;
 using CouchCoop.Mod.Custom;
 
 namespace CouchCoop.Mod.Server;
 
 public sealed partial class CouchCoopBrowserServer
 {
+    private readonly SpineStillDownloadCatalog _spineStillCatalog = new();
+
     private async Task HandleAssetDownloadAsync(Stream stream, CouchCoopHttpRequest request, CancellationToken token)
     {
         var root = new SpirectlAssetBinaryCache(resourceCacheRoot).RootPath;
@@ -16,7 +19,19 @@ public sealed partial class CouchCoopBrowserServer
         if (request.Path == "/custom/cache/catalog")
         {
             var isStream = request.QueryValues.GetValueOrDefault("renderer") == "stream";
-            var items = isStream ? StreamDownloadCache.List(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot) : AssetDownloadCatalog.List(root, version);
+            AssetDownloadCatalog.Item[] items;
+            if (isStream)
+            {
+                items = StreamDownloadCache.List(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot);
+            }
+            else
+            {
+                var classic = AssetDownloadCatalog.List(root, version);
+                var spines = await _spineStillCatalog.ListAsync(root, version, envelopeFactory?.RuntimeHost, token).ConfigureAwait(false);
+                items = new AssetDownloadCatalog.Item[classic.Length + spines.Length];
+                Array.Copy(classic, 0, items, 0, classic.Length);
+                Array.Copy(spines, 0, items, classic.Length, spines.Length);
+            }
             await HttpResponseWriter.WriteJsonAsync(stream, System.Net.HttpStatusCode.OK,
                 new { scope = isStream ? "host-cached-stream-resources" : "host-cached-resources", version, items, totalBytes = items.Sum(item => item.Bytes) }, token).ConfigureAwait(false);
             return;

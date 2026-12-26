@@ -67,6 +67,8 @@ describe("persistent resource keys", () => {
   it("canonicalizes query order and recognizes build-qualified core resources", () => {
     expect(cache.assetKey(new URL("http://host/spines/a.tscn?anim=idle&b=v1")))
       .toBe(cache.assetKey(new URL("http://host/spines/a.tscn?b=v1&anim=idle")));
+    expect(cache.assetKey(new URL("http://host/spines/scenes/creature_visuals/ironclad.tscn?node=Visuals&anim=attack&still=1&b=test-version")))
+      .toBe("/spines/scenes/creature_visuals/ironclad.tscn?anim=attack&b=test-version&node=Visuals&still=1");
     expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")))
       .toBe(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")));
     expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm"))).toBeNull();
@@ -80,8 +82,19 @@ describe("persistent resource keys", () => {
 });
 
 describe("cache retention", () => {
-  it("uses a 5 GiB page cache ceiling", () => {
-    expect(cache.cacheLimit).toBe(5 * 1024 * 1024 * 1024);
+  it("starts at a conservative 5 GiB ceiling and adjusts to the browser quota", async () => {
+    expect(cache.getCacheLimit()).toBe(5 * 1024 * 1024 * 1024);
+    vi.stubGlobal("navigator", { storage: { estimate: vi.fn(async () => ({ quota: 10 * 1024 ** 3, usage: 0 })) } });
+    expect(await cache.refreshCacheLimit()).toBe(8 * 1024 ** 3);
+    expect(cache.getCacheLimit()).toBe(8 * 1024 ** 3);
+    expect(cache.cacheLimitLabel).toBe("8 GiB");
+    vi.mocked(navigator.storage).estimate.mockResolvedValue({ quota: 6 * 1024 ** 3, usage: 0 });
+    expect(await cache.refreshCacheLimit()).toBe(5.5 * 1024 ** 3);
+    vi.mocked(navigator.storage).estimate.mockResolvedValue({ quota: 2 * 1024 ** 3, usage: 0 });
+    expect(await cache.refreshCacheLimit()).toBe(5 * 1024 ** 3);
+    vi.stubGlobal("navigator", {});
+    expect(await cache.refreshCacheLimit()).toBe(5 * 1024 ** 3);
+    expect(cache.cacheLimitLabel).toBe("5 GiB");
   });
 
   it("migrates a version-2 cache and reports its totals", async () => {

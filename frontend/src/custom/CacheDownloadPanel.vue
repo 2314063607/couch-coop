@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, requestCachePersistence, subscribeCacheStats, type CachePersistenceState } from "./assetCache";
+import { cacheLimitLabel, cachePersistenceState, cacheStats, clearAssetCache, refreshCacheLimit, requestCachePersistence, subscribeCacheLimit, subscribeCacheStats, type CachePersistenceState } from "./assetCache";
 import { beginManualPrecache, endManualPrecache, loadCatalog, precache, type CacheRenderer } from "./precache";
 const status = ref("");
 const busy = ref(false);
 const stored = ref<number>();
+const limitLabel = ref(cacheLimitLabel);
 const persistence = ref<CachePersistenceState | "checking">("checking");
 const confirmingClear = ref(false);
 const clearing = ref(false);
@@ -23,7 +24,7 @@ async function download(renderer: CacheRenderer): Promise<void> {
   beginManualPrecache();
   const label = renderer === "stream" ? "新渲染器" : "经典渲染器";
   // Start the persistence request directly from the click, before a catalog round trip can consume user activation.
-  const requestingPersistence = requestCachePersistence();
+  const requestingPersistence = Promise.all([requestCachePersistence(), refreshCacheLimit()]).then(([granted]) => granted);
   status.value = `正在读取${label}资源目录…`;
   try {
     const [catalog, granted] = await Promise.all([loadCatalog(stop.signal, renderer), requestingPersistence]);
@@ -36,7 +37,7 @@ async function download(renderer: CacheRenderer): Promise<void> {
     }, { onPlan: value => { plan = value; } });
     if (result) plan = result;
     status.value = plan.partial
-      ? `${label}：目录共 ${mb(plan.totalBytes)} MiB，超过 ${cacheLimitLabel} 缓存上限；已保留前 ${plan.items}/${plan.totalItems} 项（${mb(plan.bytes)} MiB）`
+      ? `${label}：目录共 ${mb(plan.totalBytes)} MiB，超过 ${limitLabel.value} 缓存上限；已保留前 ${plan.items}/${plan.totalItems} 项（${mb(plan.bytes)} MiB）`
       : `${label}本次目录缓存完成；未来生成的资源仍需首次下载`;
   } catch (error) {
     status.value = stop.signal.aborted ? "已取消，已缓存部分保留，可再次点击继续"
@@ -64,6 +65,9 @@ async function clearCache(): Promise<void> {
 }
 onMounted(() => {
   stopStats = subscribeCacheStats(stats => { stored.value = stats.bytes; });
+  const stopLimit = subscribeCacheLimit(() => { limitLabel.value = cacheLimitLabel; });
+  const stopExisting = stopStats;
+  stopStats = () => { stopExisting?.(); stopLimit(); };
   void cacheStats().then(value => { stored.value = value.bytes; }).catch(() => { stored.value = 0; });
   void cachePersistenceState().then(value => { if (persistence.value === "checking") persistence.value = value; });
 });
@@ -89,7 +93,7 @@ onUnmounted(() => { stopStats?.(); stop?.abort(); });
       </div>
     </div>
     <p>仅下载主机已有资源（含已准备的 Mod 资源）。新渲染器包含主机纹理缓存及已转发资源；未来场景资源和实时同步仍会产生流量。</p>
-    <p v-if="stored !== undefined">网页缓存 {{ mb(stored) }} MiB / {{ cacheLimitLabel }}；浏览器实际配额可能更小。</p>
+    <p v-if="stored !== undefined">网页缓存 {{ mb(stored) }} MiB / {{ limitLabel }}（随浏览器可用配额动态调整）。</p>
     <p v-if="persistenceMessage" data-testid="cache-persistence">{{ persistenceMessage }}</p>
     <p role="status">{{ status }}</p>
   </div>

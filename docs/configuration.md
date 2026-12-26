@@ -306,7 +306,9 @@ written to disk.
 
 ### Browser persistent resource cache and idle predownload
 
-- Browsers keep versioned and content-addressed resources in an IndexedDB cache (`couchcoop-assets`, up to 5 GiB).
+- Browsers keep versioned and content-addressed resources in an IndexedDB cache (`couchcoop-assets`, dynamic cap
+  between 5 and 8 GiB: `navigator.storage.estimate().quota` minus 512 MiB reserve, clamped to 5–8 GiB and refreshed
+  on predownload so the panel label reflects the real quota budget).
   Resources fetched over `fetch` and cacheable images decoded through the browser image cache write back into it
   during normal play and are served from it on later visits without re-downloading. Responses marked `no-store` or
   `X-Spine-Degraded` are never stored, so a temporary degraded stand-in cannot be pinned as the real animation.
@@ -327,9 +329,11 @@ written to disk.
 - Relayed render-stream hash GETs negotiate `Accept-Encoding: gzip` with the upstream capture hub even when the
   browser offers `zstd`, because `StreamDownloadCache` runs below fetch decompression and decodes gzip/identity to
   hash-verified `browser-stream/<hash>.bin` files. Browser responses still receive the upstream wire body unchanged.
-- The classic catalog also includes cached model character icon routes (`/models/characters/<id>/icon?b=...`). The
-  join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed `fetch`
-  into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
+- The classic catalog also includes cached model character icon routes (`/models/characters/<id>/icon?b=...`) and
+  host-baked single-frame Spine still routes (`/spines/<scene>?...&still=1&b=...`, derived from the host's
+  `GetSpineCatalog` entries intersected with complete `SpineClipWire` cache blobs so predownload never triggers a
+  bake). The join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed
+  `fetch` into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from
   embedded resources into `%LOCALAPPDATA%/CouchCoop/https`. It covers the domain Let's Encrypt leaf (`server.pem` via ACME

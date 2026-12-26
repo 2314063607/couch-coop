@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./assetCache", () => ({ cacheLimit: 5 * 1024 * 1024 * 1024, cacheLimitLabel: "5 GiB",
+  getCacheLimit: () => 5 * 1024 * 1024 * 1024, refreshCacheLimit: vi.fn(async () => 5 * 1024 * 1024 * 1024),
   cacheStats: vi.fn(async () => ({ bytes: 0, count: 0 })),
   readAsset: vi.fn(async () => undefined), writeAsset: vi.fn(async () => {}), assetKey: vi.fn(() => "key") }));
-import { cacheStats, readAsset, writeAsset } from "./assetCache";
+import { cacheStats, readAsset, refreshCacheLimit, writeAsset } from "./assetCache";
 import {
   loadCatalog,
   precache,
@@ -14,6 +15,7 @@ describe("bulk resource cache", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(cacheStats).mockResolvedValue({ bytes: 0, count: 0 });
+    vi.mocked(refreshCacheLimit).mockResolvedValue(5 * 1024 * 1024 * 1024);
     vi.mocked(readAsset).mockResolvedValue(undefined);
     vi.mocked(writeAsset).mockResolvedValue(undefined);
   });
@@ -37,6 +39,9 @@ describe("bulk resource cache", () => {
     const modelIcon = { ...item, url: "/models/characters/IRONCLAD/icon?b=version" };
     fetcher.mockResolvedValue(Response.json({ scope: "host-cached-resources", items: [modelIcon], totalBytes: 4 }));
     expect((await loadCatalog(undefined, "classic")).items).toEqual([modelIcon]);
+    const spineStill = { ...item, url: "/spines/scenes/x.tscn?node=Visuals&anim=attack&still=1&b=version" };
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-resources", items: [spineStill], totalBytes: 4 }));
+    expect((await loadCatalog(undefined, "classic")).items).toEqual([spineStill]);
     fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [modelIcon], totalBytes: 4 }));
     await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
   });
@@ -60,7 +65,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(4))));
     await expect(precache({ scope: "host-cached-resources", items: [item], totalBytes: 4 }, new AbortController().signal, vi.fn()))
       .rejects.toThrow("部分缓存未能保留");
-    expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true, true);
+    expect(writeAsset).toHaveBeenCalledWith("key", expect.objectContaining({ bytes: expect.any(ArrayBuffer) }), true, true, 5 * 1024 ** 3);
   });
   it("keeps the catalog prefix that fits and reports a partial plan", async () => {
     vi.mocked(readAsset).mockResolvedValue({ bytes: new ArrayBuffer(4), type: "x", used: 1 });
@@ -90,7 +95,7 @@ describe("bulk resource cache", () => {
       new AbortController().signal, vi.fn(), { pin: false });
     expect(plan.items).toBe(1);
     expect(plan.partial).toBe(true);
-    expect(writeAsset).toHaveBeenCalledWith("small", expect.anything(), true, false);
+    expect(writeAsset).toHaveBeenCalledWith("small", expect.anything(), true, false, 5 * 1024 ** 3);
   });
   it("refuses a single resource larger than the cache limit", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
@@ -105,6 +110,7 @@ describe("bulk resource cache", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(100))));
     await expect(precache({ scope: "host-cached-resources", items: [{ ...item, bytes: 100 }], totalBytes: 100 },
       new AbortController().signal, vi.fn())).resolves.toMatchObject({ items: 1, bytes: 100, partial: false });
+    expect(refreshCacheLimit).toHaveBeenCalled();
   });
   it("honors cancellation before downloading", async () => {
     const stop = new AbortController(); stop.abort();

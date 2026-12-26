@@ -82,6 +82,18 @@ internal static class CustomAssetCatalogTests
             const string expectedIconRoute = "/models/characters/IRONCLAD/icon?b=test-version";
             if (iconItems.Length != 1 || iconItems[0].Url != expectedIconRoute || iconItems[0].Key != expectedIconRoute || iconItems[0].Bytes != 3)
                 throw new Exception("Catalog did not expose the cached model icon by its versioned route and key");
+
+            // Pre-baked spine stills appear in the catalog under the exact canonical assetKey URL form.
+            var stillBytes = new byte[] { 21, 22, 23, 24, 25 };
+            var stillKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
+                "res://scenes/creature_visuals/ironclad.tscn", "Visuals", "attack", still: true);
+            await cache.WriteAsync(stillKey, stillBytes, "application/vnd.couchcoop.spine-clip");
+            var stillItem = SpineStillDownloadCatalog.TryBuildItem(
+                cache.RootPath!, "test-version", "res://scenes/creature_visuals/ironclad.tscn", "Visuals", "attack");
+            const string expectedStillUrl = "/spines/scenes/creature_visuals/ironclad.tscn?node=Visuals&anim=attack&still=1&b=test-version";
+            const string expectedStillKey = "/spines/scenes/creature_visuals/ironclad.tscn?anim=attack&b=test-version&node=Visuals&still=1";
+            if (stillItem is null || stillItem.Url != expectedStillUrl || stillItem.Key != expectedStillKey || stillItem.Bytes != 5)
+                throw new Exception("Spine still catalog item did not match expected URL, canonical key, or cached length");
             Console.WriteLine("custom asset catalog passed");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
