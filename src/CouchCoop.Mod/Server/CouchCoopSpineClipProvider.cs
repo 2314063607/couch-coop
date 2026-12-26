@@ -203,6 +203,7 @@ public sealed class CouchCoopSpineClipProvider(
     public async Task<CouchCoopSpineClipResult> GetClipAsync(string spineKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(spineKey);
+        CouchCoop.Mod.Custom.SpineStillKeyJournal.Remember(_cache.RootPath, spineKey);
         cancellationToken.ThrowIfCancellationRequested();
 
         var cached = await _cache.TryReadAsync(spineKey, cancellationToken).ConfigureAwait(false);

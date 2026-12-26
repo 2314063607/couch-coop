@@ -70,6 +70,7 @@ onMounted(() => {
   stopStats = () => { stopExisting?.(); stopLimit(); };
   void cacheStats().then(value => { stored.value = value.bytes; }).catch(() => { stored.value = 0; });
   void cachePersistenceState().then(value => { if (persistence.value === "checking") persistence.value = value; });
+  void refreshCacheLimit();
 });
 onUnmounted(() => { stopStats?.(); stop?.abort(); });
 </script>

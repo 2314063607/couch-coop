@@ -72,6 +72,8 @@ describe("CacheDownloadPanel", () => {
   it("requests persistent storage when a predownload starts", async () => {
     const wrapper = mount(CacheDownloadPanel);
     await flushPromises();
+    expect(mocks.refreshCacheLimit).toHaveBeenCalledTimes(1);
+    mocks.refreshCacheLimit.mockClear();
     const button = wrapper.findAll("button").find(value => value.text() === "预下载新渲染器资源");
     await button!.trigger("click");
     await flushPromises();

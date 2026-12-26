@@ -331,8 +331,8 @@ written to disk.
   hash-verified `browser-stream/<hash>.bin` files. Browser responses still receive the upstream wire body unchanged.
 - The classic catalog also includes cached model character icon routes (`/models/characters/<id>/icon?b=...`) and
   host-baked single-frame Spine still routes (`/spines/<scene>?...&still=1&b=...`, derived from the host's
-  `GetSpineCatalog` entries intersected with complete `SpineClipWire` cache blobs so predownload never triggers a
-  bake). The join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed
+  `GetSpineCatalog` entries plus a durable journal of still `spine://` keys the host has served, intersected with
+  complete `SpineClipWire` cache blobs so predownload never triggers a bake and remembers material variants). The join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed
   `fetch` into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
 - A windowed host runs the bundled HTTPS certificate renewal check silently once per process (about 20 s after mod init)
   via hidden PowerShell (`-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`, `CreateNoWindow`), scripts extracted from

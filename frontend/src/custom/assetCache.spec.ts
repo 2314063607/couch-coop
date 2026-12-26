@@ -69,6 +69,8 @@ describe("persistent resource keys", () => {
       .toBe(cache.assetKey(new URL("http://host/spines/a.tscn?b=v1&anim=idle")));
     expect(cache.assetKey(new URL("http://host/spines/scenes/creature_visuals/ironclad.tscn?node=Visuals&anim=attack&still=1&b=test-version")))
       .toBe("/spines/scenes/creature_visuals/ironclad.tscn?anim=attack&b=test-version&node=Visuals&still=1");
+    expect(cache.assetKey(new URL("http://host/spines/scenes/x.tscn?node=Visuals&anim=hurt&mat=a0c26fecf2008375&still=1&b=test-version")))
+      .toBe("/spines/scenes/x.tscn?anim=hurt&b=test-version&mat=a0c26fecf2008375&node=Visuals&still=1");
     expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")))
       .toBe(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm?build=t1")));
     expect(cache.assetKey(new URL("http://host/app/render-stream/rs_gsw_wasm_bg.wasm"))).toBeNull();

@@ -94,6 +94,21 @@ internal static class CustomAssetCatalogTests
             const string expectedStillKey = "/spines/scenes/creature_visuals/ironclad.tscn?anim=attack&b=test-version&node=Visuals&still=1";
             if (stillItem is null || stillItem.Url != expectedStillUrl || stillItem.Key != expectedStillKey || stillItem.Bytes != 5)
                 throw new Exception("Spine still catalog item did not match expected URL, canonical key, or cached length");
+
+            // A material-variant still recorded in the journal must round-trip through its exact cache key.
+            var matKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
+                "res://scenes/x.tscn", "Visuals", "hurt", still: true, mat: "a0c26fecf2008375");
+            await cache.WriteAsync(matKey, stillBytes, "application/vnd.couchcoop.spine-clip");
+            SpineStillKeyJournal.Remember(cache.RootPath!, matKey);
+            SpineStillKeyJournal.Remember(cache.RootPath!, matKey);
+            var matItem = SpineStillDownloadCatalog.TryBuildFromSpineKey(cache.RootPath!, "test-version", matKey);
+            const string expectedMatKeyUrl = "/spines/scenes/x.tscn?anim=hurt&b=test-version&mat=a0c26fecf2008375&node=Visuals&still=1";
+            if (matItem is null || matItem.Key != expectedMatKeyUrl || !matItem.Url.Contains("mat=a0c26fecf2008375&still=1&b=test-version", StringComparison.Ordinal))
+                throw new Exception("Material-variant spine still journal item did not round-trip to canonical assetKey");
+            var retryKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
+                "res://scenes/x.tscn", "Visuals", "hurt", still: true, retry: true, mat: "a0c26fecf2008375");
+            if (SpineStillDownloadCatalog.TryBuildFromSpineKey(cache.RootPath!, "test-version", retryKey) is not null)
+                throw new Exception("Retry-only spine still key should not enter the predownload catalog");
             Console.WriteLine("custom asset catalog passed");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
