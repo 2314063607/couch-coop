@@ -315,7 +315,8 @@ written to disk.
 - In addition to the manual predownload buttons on the join picker, a page-lifetime background task downloads
   catalog items during network quiet windows. It packs up to 2 items / 512 KiB per small batch; when only larger
   items remain it takes the smallest one as a single-item batch (the byte cap is a pacing budget, not a filter).
-  A quiet drain loads the catalogs once, writes unpinned entries continuously, and retries failures with backoff.
+  A quiet drain loads the catalogs once, reads the cached key set in one metadata transaction instead of opening
+  one per catalog item, writes unpinned entries continuously, and retries failures with backoff.
   Keepalive and telemetry envelopes (`ping`, `pong`, `network-report`, vitals, host-access, session) do not reset
   the quiet window; real scene/stream WebSocket payloads and non-prefetch cache misses still abort the in-flight
   batch with a 6 s cooldown. It pauses when the passively measured ping RTT exceeds 120 ms, on offline, hidden tab,

@@ -1,4 +1,4 @@
-import { hasAsset, refreshCacheLimit, requestCachePersistence } from "./assetCache";
+import { existingAssetKeys, refreshCacheLimit, requestCachePersistence } from "./assetCache";
 import { isManualPrecacheRunning, loadCatalog, precache, type CacheRenderer, type CatalogItem } from "./precache";
 import { getMeasuredRttMs, subscribeRealtimeActivity } from "./network";
 import { whenAssetVersion } from "@/join/assetVersion";
@@ -14,7 +14,7 @@ export const AUTO_MAX_FAILURE_DELAY_MS = 300_000;
 export type AutoPrecacheDeps = {
   loadCatalog: typeof loadCatalog;
   precache: typeof precache;
-  hasAsset: (key: string) => Promise<boolean>;
+  existingAssetKeys: (keys: readonly string[]) => Promise<Set<string>>;
   isManualRunning: () => boolean;
   persist: () => Promise<unknown>;
   subscribeActivity: (listener: () => void) => () => void;
@@ -23,7 +23,7 @@ export type AutoPrecacheDeps = {
 };
 
 const defaultDeps: AutoPrecacheDeps = {
-  loadCatalog, precache, hasAsset, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
+  loadCatalog, precache, existingAssetKeys, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
   subscribeActivity: subscribeRealtimeActivity, getMeasuredRttMs, refreshLimit: refreshCacheLimit
 };
 
@@ -102,16 +102,19 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
       deps.loadCatalog(signal, "classic"),
       deps.loadCatalog(signal, "stream")
     ]);
+    signal.throwIfAborted();
     const seen = new Set<string>();
-    const missing: CatalogItem[] = [];
+    const unique: CatalogItem[] = [];
     for (const catalog of catalogs) {
       for (const item of catalog.items) {
         if (seen.has(item.key)) continue;
         seen.add(item.key);
-        if (!await deps.hasAsset(item.key)) missing.push(item);
+        unique.push(item);
       }
     }
-    return missing;
+    const present = await deps.existingAssetKeys(unique.map(item => item.key));
+    signal.throwIfAborted();
+    return unique.filter(item => !present.has(item.key));
   }
 
   async function runBatch(): Promise<void> {

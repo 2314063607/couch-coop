@@ -156,6 +156,20 @@ describe("cache retention", () => {
     expect(await cache.readAsset("game")).toBeUndefined();
   });
 
+  it("reports present keys from one bulk metadata read and treats empty requests as empty", async () => {
+    await cache.writeAsset("a", resource(4, 1));
+    await cache.writeAsset("b", resource(4, 2));
+    expect(await cache.existingAssetKeys(["a", "missing", "b", "a"])).toEqual(new Set(["a", "b"]));
+    expect(await cache.existingAssetKeys([])).toEqual(new Set());
+  });
+
+  it("treats an unavailable bulk metadata read as no cached keys", async () => {
+    vi.resetModules();
+    vi.stubGlobal("indexedDB", undefined);
+    const unavailable = await import("./assetCache");
+    expect(await unavailable.existingAssetKeys(["a", "b"])).toEqual(new Set());
+  });
+
   it("lets a later predownload replace an older pinned resource when capacity requires it", async () => {
     await cache.writeAsset("old-pack", resource(10, 1), true, true, 16);
     await cache.writeAsset("new-pack", resource(8, 2), true, true, 16);

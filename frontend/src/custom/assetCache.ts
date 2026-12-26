@@ -252,6 +252,25 @@ export async function hasAsset(key: string): Promise<boolean> {
     });
   } catch { return false; }
 }
+
+/** Return the requested keys present in the metadata index using one read-only transaction. */
+export async function existingAssetKeys(keys: readonly string[]): Promise<Set<string>> {
+  const requested = new Set(keys);
+  const present = new Set<string>();
+  if (requested.size === 0) return present;
+  try {
+    const database = await db();
+    await new Promise<void>(resolve => {
+      const request = database.transaction("sizes").objectStore("sizes").getAllKeys();
+      request.onsuccess = () => {
+        for (const key of request.result) if (typeof key === "string" && requested.has(key)) present.add(key);
+        resolve();
+      };
+      request.onerror = () => resolve();
+    });
+  } catch { /* Unavailable storage behaves like a miss, as hasAsset does. */ }
+  return present;
+}
 export async function cacheStats(): Promise<{ bytes: number; count: number }> {
   const database = await db();
   return new Promise((resolve, reject) => {
