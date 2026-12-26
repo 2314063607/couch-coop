@@ -173,10 +173,11 @@ export async function loadCatalog(signal?: AbortSignal, renderer: CacheRenderer 
   const seen = new Set<string>();
   const items = value.items.filter(item => {
     const url = new URL(item.url, location.href);
-    const allowedPath = renderer === "stream"
+    const allowedCore = url.pathname.startsWith("/app/render-stream/") && url.searchParams.has("build");
+    const allowedPath = allowedCore || (renderer === "stream"
       ? url.pathname.startsWith("/custom/cache/stream/")
       : url.pathname.startsWith("/custom/cache/res/") || (url.pathname.startsWith("/models/") && url.searchParams.has("b"))
-        || (url.pathname.startsWith("/spines/") && url.searchParams.get("still") === "1" && url.searchParams.has("b"));
+        || (url.pathname.startsWith("/spines/") && url.searchParams.get("still") === "1" && url.searchParams.has("b")));
     if (url.origin !== location.origin || !allowedPath
       || assetKey(url) !== item.key || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error("主机资源目录无效");
     if (seen.has(item.key)) return false;

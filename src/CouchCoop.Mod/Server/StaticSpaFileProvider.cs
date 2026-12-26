@@ -107,6 +107,25 @@ public sealed class StaticSpaFileProvider(string staticRoot)
         return new StaticSpaFile(bytes, ContentTypeFor(resolvedCandidate));
     }
 
+    /// <summary>Length of one exact static file, using the same containment checks as TryReadExactAsync.</summary>
+    internal long? TryGetExactLength(string path)
+    {
+        var relativePath = (path ?? string.Empty).TrimStart('/');
+        if (relativePath.Length == 0) return null;
+        var candidate = Path.GetFullPath(Path.Combine(_staticRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        var resolvedCandidate = TryResolveContainedFile(candidate);
+        if (resolvedCandidate is null) return null;
+        try
+        {
+            var file = new FileInfo(resolvedCandidate);
+            return file.Exists ? file.Length : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Paths that are served from disk if present but must NEVER answer with the SPA shell on a miss.
     /// </summary>

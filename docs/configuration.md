@@ -327,6 +327,10 @@ written to disk.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.
+  When the host's static root has a complete core build, both catalogs prepend its three boot-critical files
+  (`rs_gsw_wasm_client.js`, `rs_gsw_wasm_bg.wasm`, `core-build`) under that same `?build=<rs_core_tree>` URL, so
+  manual stream predownload and the automatic drain can serve them from IndexedDB. The basis worker/transcoder pair
+  is omitted because those files are fetched by a worker outside the IndexedDB wrapper.
 - The atlas bake worker and tunneled render-stream transports use the same IndexedDB-backed fetch path. A decoded
   static background binds the `<img>` to its cached blob URL, and the join picker updates its cache-size label when
   background predownloads grow the store.

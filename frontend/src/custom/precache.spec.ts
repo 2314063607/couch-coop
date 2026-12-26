@@ -46,6 +46,15 @@ describe("bulk resource cache", () => {
     expect((await loadCatalog(undefined, "classic")).items).toEqual([spineStill]);
     fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [modelIcon], totalBytes: 4 }));
     await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
+    const coreUrl = "/app/render-stream/rs_gsw_wasm_client.js?build=afdc09b104c9";
+    const core = { ...item, url: coreUrl };
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-resources", items: [core], totalBytes: 4 }));
+    expect((await loadCatalog(undefined, "classic")).items).toEqual([core]);
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [core], totalBytes: 4 }));
+    expect((await loadCatalog(undefined, "stream")).items).toEqual([core]);
+    const unbuilt = { ...item, url: "/app/render-stream/rs_gsw_wasm_client.js" };
+    fetcher.mockResolvedValue(Response.json({ scope: "host-cached-stream-resources", items: [unbuilt], totalBytes: 4 }));
+    await expect(loadCatalog(undefined, "stream")).rejects.toThrow("无效");
   });
   it("notifies manual gate subscribers only on the first begin and last end", () => {
     const listener = vi.fn();

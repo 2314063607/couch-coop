@@ -19,18 +19,20 @@ public sealed partial class CouchCoopBrowserServer
         if (request.Path == "/custom/cache/catalog")
         {
             var isStream = request.QueryValues.GetValueOrDefault("renderer") == "stream";
+            var coreItems = await AssetDownloadCatalog.ListRenderStreamCoreAsync(staticFiles, token).ConfigureAwait(false);
             AssetDownloadCatalog.Item[] items;
             if (isStream)
             {
-                items = StreamDownloadCache.List(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot);
+                items = [.. coreItems, .. StreamDownloadCache.List(streamDownloadRoot ?? StreamDownloadCache.DefaultRoot)];
             }
             else
             {
                 var classic = AssetDownloadCatalog.List(root, version);
                 var spines = await _spineStillCatalog.ListAsync(root, version, envelopeFactory?.RuntimeHost, token).ConfigureAwait(false);
-                items = new AssetDownloadCatalog.Item[classic.Length + spines.Length];
-                Array.Copy(classic, 0, items, 0, classic.Length);
-                Array.Copy(spines, 0, items, classic.Length, spines.Length);
+                items = new AssetDownloadCatalog.Item[coreItems.Length + classic.Length + spines.Length];
+                Array.Copy(coreItems, 0, items, 0, coreItems.Length);
+                Array.Copy(classic, 0, items, coreItems.Length, classic.Length);
+                Array.Copy(spines, 0, items, coreItems.Length + classic.Length, spines.Length);
             }
             await HttpResponseWriter.WriteJsonAsync(stream, System.Net.HttpStatusCode.OK,
                 new { scope = isStream ? "host-cached-stream-resources" : "host-cached-resources", version, items, totalBytes = items.Sum(item => item.Bytes) }, token).ConfigureAwait(false);
