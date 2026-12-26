@@ -324,6 +324,10 @@ written to disk.
   in-flight batch immediately and resume after half a quiet window when cleared; RTT changes use a separate listener,
   so pongs still never count as realtime activity, and cooperative aborts do not increase failure backoff. It never
   sends its own ping probes.
+  A resolved partial batch (for example 404/410 skips) does not mark the drain satisfied: still-missing attempted
+  keys move to a deferred tail and are retried one at a time with the normal failure backoff after active items
+  drain; a failing deferred item rotates behind its peers. Ordinary batch errors keep whole-batch backoff so a
+  global storage or network outage does not sweep the catalog item by item.
 - Render-stream core URLs carry a `?build=<tree>` qualifier and are served with `immutable` caching when that
   qualifier is present; unqualified core URLs still require revalidation. The factory glue is also read through
   IndexedDB and imported from a stable per-page blob URL when supported, with fallback to the normal URL.

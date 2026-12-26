@@ -511,4 +511,85 @@ describe("auto background predownload", () => {
       expect(precache).toHaveBeenCalledTimes(3);
     } finally { stop(); }
   });
+
+  it("defers a skipped partial item behind active work and retries it with backoff instead of marking satisfied", async () => {
+    const stored = new Set<string>();
+    const items = [item("gone"), item("ok"), item("later-1"), item("later-2")];
+    const loadCatalog = vi.fn(catalogOf(items));
+    const precache = vi.fn(async (batch: { items: { key: string; bytes: number }[]; totalBytes: number }) => {
+      for (const entry of batch.items) if (entry.key !== "gone") stored.add(entry.key);
+      const kept = batch.items.filter(entry => stored.has(entry.key));
+      return { items: kept.length, bytes: kept.reduce((sum, entry) => sum + entry.bytes, 0),
+        totalItems: batch.items.length, totalBytes: batch.totalBytes, partial: kept.length < batch.items.length };
+    });
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: loadCatalog as never,
+      precache: precache as never,
+      existingAssetKeys: async keys => new Set(keys.filter(key => stored.has(key))),
+      verifyAsset: async key => stored.has(key),
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      for (let i = 0; i < 300 && precache.mock.calls.length < 3; i++) {
+        await vi.advanceTimersByTimeAsync(5);
+        await flushMicrotasks();
+      }
+      const attempts = precache.mock.calls.map(call =>
+        (call[0] as { items: { key: string }[] }).items.map(entry => entry.key));
+      expect(attempts.slice(0, 3)).toEqual([["gone", "ok"], ["later-1", "later-2"], ["gone"]]);
+      expect(stored).toEqual(new Set(["ok", "later-1", "later-2"]));
+      expect(loadCatalog).toHaveBeenCalledTimes(2); // no extra catalog reload for a deferred retry
+      expect(precache).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(49);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(3);
+    } finally { stop(); }
+  });
+
+  it("rotates a failing deferred item behind its healthy peer without sweeping the active queue", async () => {
+    const stored = new Set<string>();
+    const items = [item("gone-1"), item("gone-2"), item("ok-1"), item("ok-2")];
+    const loadCatalog = vi.fn(catalogOf(items));
+    const precache = vi.fn(async (batch: { items: { key: string; bytes: number }[]; totalBytes: number }) => {
+      const keys = batch.items.map(entry => entry.key);
+      if (keys.includes("gone-1") && keys.length === 1) throw new Error("gone-1 is permanently bad");
+      if (keys.includes("gone-1")) {
+        return { items: 0, bytes: 0, totalItems: batch.items.length, totalBytes: batch.totalBytes, partial: true };
+      }
+      for (const entry of batch.items) stored.add(entry.key);
+      return { items: batch.items.length, bytes: batch.totalBytes,
+        totalItems: batch.items.length, totalBytes: batch.totalBytes, partial: false };
+    });
+    const stop = installAutoPrecache({
+      quietMs: 100,
+      loadCatalog: loadCatalog as never,
+      precache: precache as never,
+      existingAssetKeys: async keys => new Set(keys.filter(key => stored.has(key))),
+      verifyAsset: async key => stored.has(key),
+      isManualRunning: () => false,
+      persist: vi.fn(async () => true),
+      subscribeActivity: activityHarness().subscribe,
+      getMeasuredRttMs: () => null
+    });
+    try {
+      for (let i = 0; i < 400 && !(stored.has("gone-2") && precache.mock.calls.length >= 5); i++) {
+        await vi.advanceTimersByTimeAsync(5);
+        await flushMicrotasks();
+      }
+      const attempts = precache.mock.calls.map(call =>
+        (call[0] as { items: { key: string }[] }).items.map(entry => entry.key));
+      expect(attempts.slice(0, 5)).toEqual([
+        ["gone-1", "gone-2"], ["ok-1", "ok-2"], ["gone-1"], ["gone-2"], ["gone-1"]
+      ]);
+      expect(stored).toEqual(new Set(["ok-1", "ok-2", "gone-2"]));
+      expect(precache).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(49);
+      await flushMicrotasks();
+      expect(precache).toHaveBeenCalledTimes(5);
+    } finally { stop(); }
+  });
 });

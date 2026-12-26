@@ -1,4 +1,4 @@
-import { existingAssetKeys, refreshCacheLimit, requestCachePersistence } from "./assetCache";
+import { ensureAsset, existingAssetKeys, refreshCacheLimit, requestCachePersistence } from "./assetCache";
 import {
   isManualPrecacheRunning, loadCatalog, precache, subscribeManualPrecache,
   type CacheRenderer, type CatalogItem
@@ -18,6 +18,7 @@ export type AutoPrecacheDeps = {
   loadCatalog: typeof loadCatalog;
   precache: typeof precache;
   existingAssetKeys: (keys: readonly string[]) => Promise<Set<string>>;
+  verifyAsset: (key: string) => Promise<boolean>;
   isManualRunning: () => boolean;
   persist: () => Promise<unknown>;
   subscribeActivity: (listener: () => void) => () => void;
@@ -29,6 +30,7 @@ export type AutoPrecacheDeps = {
 
 const defaultDeps: AutoPrecacheDeps = {
   loadCatalog, precache, existingAssetKeys, isManualRunning: isManualPrecacheRunning, persist: requestCachePersistence,
+  verifyAsset: key => ensureAsset(key, { pin: false, touch: false }),
   subscribeActivity: subscribeRealtimeActivity, subscribeManual: subscribeManualPrecache,
   subscribeRtt: subscribeMeasuredRtt, getMeasuredRttMs, refreshLimit: refreshCacheLimit
 };
@@ -71,6 +73,8 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
   // The missing list is loaded once per idle drain instead of re-downloading both catalogs (2.7 MB)
   // for every two items. It is cleared on a fresh idle run so host-generated additions are seen.
   let pending: CatalogItem[] | undefined;
+  // Items skipped by a partial catalog plan wait here and are retried singly after active work drains.
+  let deferred: CatalogItem[] = [];
   let failures = 0;
   let lastAbortAt = Number.NEGATIVE_INFINITY;
   let offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -131,33 +135,60 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     const controller = new AbortController();
     batchAbort = controller;
     let succeeded = false;
+    let attempted: CatalogItem[] = [];
+    let attemptedFromDeferred = false;
     try {
       if (pending === undefined) {
         await deps.refreshLimit();
         pending = await loadMissing(controller.signal);
+        deferred = [];
       }
       if (stopped || controller.signal.aborted) return;
-      if (pending.length === 0) { satisfied = true; succeeded = true; return; }
-      const batch = pickAutoBatch(pending);
-      if (batch.length === 0) { satisfied = true; return; }
+      if (pending.length === 0 && deferred.length === 0) { satisfied = true; succeeded = true; return; }
+      attemptedFromDeferred = pending.length === 0;
+      const batch = attemptedFromDeferred ? [deferred[0]!] : pickAutoBatch(pending);
+      attempted = batch;
+      if (batch.length === 0) {
+        if (deferred.length === 0) { satisfied = true; succeeded = true; }
+        return;
+      }
       const firstUrl = batch[0]!.url;
       const renderer: CacheRenderer = firstUrl.startsWith("/custom/cache/stream/") ? "stream" : "classic";
       const scope = renderer === "stream" ? "host-cached-stream-resources" : "host-cached-resources";
       // pin=false keeps the 5 GiB budget from becoming permanently locked by background fills; manual pins win.
-      await deps.precache({ scope, items: batch, totalBytes: batch.reduce((sum, i) => sum + i.bytes, 0) },
+      const plan = await deps.precache({ scope, items: batch, totalBytes: batch.reduce((sum, i) => sum + i.bytes, 0) },
         controller.signal, () => { }, { pin: false });
-      // Remove attempted keys even if a host-side 404 skipped one: it will be re-checked on a fresh
-      // idle run rather than spinning on the same batch. A successful batch immediately yields to
-      // the next timer tick (0 ms) so a quiet lobby fills continuously instead of waiting 4 s each.
-      const attempted = new Set(batch.map(item => item.key));
-      pending = pending.filter(item => !attempted.has(item.key));
-      if (pending.length === 0) satisfied = true;
+      controller.signal.throwIfAborted();
+      if (plan.partial) {
+        const present = new Set<string>();
+        for (const item of batch) if (await deps.verifyAsset(item.key)) present.add(item.key);
+        controller.signal.throwIfAborted();
+        const absent = batch.filter(item => !present.has(item.key));
+        removeAttempted(batch, attemptedFromDeferred);
+        defer(absent);
+        if (absent.length > 0) {
+          failures += 1;
+          if (pending!.length > 0) succeeded = true;
+          return;
+        }
+      } else {
+        removeAttempted(batch, attemptedFromDeferred);
+      }
       failures = 0;
-      succeeded = true;
+      if (pending!.length === 0 && deferred.length === 0) { satisfied = true; succeeded = true; }
+      else if (pending!.length > 0 || attemptedFromDeferred) succeeded = true;
     } catch {
       // Aborts (realtime traffic, hidden tab, offline, manual predownload) or transient errors keep
       // the pending queue for the next idle run and back off instead of hot-looping every 4 s.
-      if (!controller.signal.aborted) failures += 1;
+      if (!controller.signal.aborted) {
+        failures += 1;
+        // A failed deferred retry rotates behind its peers; active failures keep whole-batch backoff
+        // so a global quota/storage outage cannot sweep the whole catalog item by item.
+        if (attemptedFromDeferred && attempted.length > 0) {
+          removeAttempted(attempted, true);
+          defer(attempted);
+        }
+      }
     } finally {
       if (batchAbort === controller) batchAbort = undefined;
       running = false;
@@ -181,6 +212,24 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     }
     if (!satisfied) schedule(quietMs / 2);
   };
+
+  function removeAttempted(batch: CatalogItem[], fromDeferred: boolean): void {
+    const keys = new Set(batch.map(item => item.key));
+    const queue = fromDeferred ? deferred : pending;
+    if (!queue) return;
+    for (let index = queue.length - 1; index >= 0; index--) {
+      if (keys.has(queue[index]!.key)) queue.splice(index, 1);
+    }
+  }
+
+  function defer(items: CatalogItem[]): void {
+    const queued = new Set(deferred.map(item => item.key));
+    for (const item of items) {
+      if (queued.has(item.key)) continue;
+      deferred.push(item);
+      queued.add(item.key);
+    }
+  }
 
   const onRealtimeActivity = () => {
     if (stopped) return;
@@ -207,6 +256,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
     } else {
       satisfied = false;
       pending = undefined;
+      deferred = [];
       schedule(quietMs / 2);
     }
   };
@@ -230,7 +280,7 @@ export function installAutoPrecache(overrides: Partial<AutoPrecacheDeps> & {
   const unsubscribeActivity = deps.subscribeActivity(onRealtimeActivity);
   const unsubscribeManual = deps.subscribeManual(onGateChange);
   const unsubscribeRtt = deps.subscribeRtt(onGateChange);
-  whenAssetVersion(() => { satisfied = false; pending = undefined; schedule(quietMs); });
+  whenAssetVersion(() => { satisfied = false; pending = undefined; deferred = []; schedule(quietMs); });
   schedule();
 
   return () => {

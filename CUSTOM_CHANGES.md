@@ -49,6 +49,9 @@
   `ArrayBuffer`；保留 `pin`、LRU 刷新以及“元数据写入失败不把完整缓存误判为缺失”的语义。
 - 自动预下载的暂停闸门（手动预下载、RTT 超阈值）改为状态变化事件驱动：进入时立即中止在途批次，解除时在半个静默窗口后恢复；
   RTT 走独立订阅，pong 仍不当作实时活动；协作式中止不再累加失败退避。
+- 自动预下载不再把 `partial` / 404 跳过项当成完成：校验后仍缺失的项进入 deferred 尾队列，活动项继续排空；
+  deferred 逐项重试并沿用失败退避，活动队列与 deferred 都清空才置 `satisfied`；失败的 deferred 项轮转到队尾，
+  避免坏项挡住健康同伴。普通批次异常仍整批退避，避免全局存储/网络故障扫遍目录。
 - 主机静态根存在完整、自洽的新版渲染器核心（`rs_gsw_wasm_client.js`、`rs_gsw_wasm_bg.wasm`、`core-build`）时，
   经典与新版资源目录都会以 `?build=<rs_core_tree>` 列出这三项；手动“预下载新渲染器资源”和自动预下载均可缓存它们。
   `basis-worker.js` / `basis_transcoder.wasm` 因由 worker 原生取文件、绕过 IndexedDB 包装层，暂不列入。
