@@ -1,10 +1,8 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
-using CouchCoop.Mod.Runtime;
 using CouchCoop.Mod.Server;
 using CouchCoop.MirrorProtocol;
-using Spirectl.Sts2.Core.Artifacts;
 
 namespace CouchCoop.Mod.Custom;
 
@@ -62,37 +60,21 @@ internal static class SpineStillKeyJournal
     }
 }
 
-/// <summary>Catalog of host-baked Spine stills (base prerender catalog plus remembered material variants)</summary>
-/// intersected with complete SpineClipWire cache entries so predownload never triggers a bake.
+/// <summary>Catalog of host-baked Spine stills from the durable journal (populated by the startup prerender
+/// pass and by served stills), intersected with complete SpineClipWire cache entries so predownload never
+/// triggers a bake and the HTTP catalog endpoint never re-runs a main-thread scene scan.
+/// </summary>
 internal sealed class SpineStillDownloadCatalog
 {
-    private readonly object _gate = new();
-    private Task<IReadOnlyList<SpineCatalogEntrySnapshot>>? _entriesTask;
+    // Material signatures that vary per node instance can accumulate many one-time keys; keep a bounded
+    // tail for them so stable material-free stills never get crowded out of predownload.
+    private const int MaxMaterialVariantItems = 256;
     private readonly ConcurrentDictionary<string, long> _verifiedLengths = new(StringComparer.Ordinal);
 
-    public async Task<AssetDownloadCatalog.Item[]> ListAsync(
-        string? root, string version, CouchCoopRuntimeHost? runtimeHost, CancellationToken token)
+    public AssetDownloadCatalog.Item[] List(string? root, string version, CancellationToken token = default)
     {
         if (root is null) return [];
         var byKey = new Dictionary<string, AssetDownloadCatalog.Item>(StringComparer.Ordinal);
-
-        IReadOnlyList<SpineCatalogEntrySnapshot> entries = [];
-        if (runtimeHost is not null)
-        {
-            var entriesTask = GetEntriesTask(runtimeHost);
-            try { entries = await entriesTask.WaitAsync(token).ConfigureAwait(false); }
-            catch
-            {
-                lock (_gate) { if (ReferenceEquals(_entriesTask, entriesTask)) _entriesTask = null; }
-            }
-        }
-
-        foreach (var entry in entries)
-        {
-            token.ThrowIfCancellationRequested();
-            var item = TryBuildItem(root, version, entry.SceneResPath, entry.NodePath, entry.AnimationName, _verifiedLengths);
-            if (item is not null) byKey[item.Key] = item;
-        }
 
         foreach (var knownKey in SpineStillKeyJournal.Snapshot(root))
         {
@@ -101,23 +83,21 @@ internal sealed class SpineStillDownloadCatalog
             if (item is not null) byKey[item.Key] = item;
         }
 
-        var ordered = new List<AssetDownloadCatalog.Item>(byKey.Values);
-        ordered.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
-        var result = new AssetDownloadCatalog.Item[Math.Min(50000, ordered.Count)];
-        for (var i = 0; i < result.Length; i++) result[i] = ordered[i];
-        return result;
-    }
-
-    private Task<IReadOnlyList<SpineCatalogEntrySnapshot>> GetEntriesTask(CouchCoopRuntimeHost runtimeHost)
-    {
-        lock (_gate)
+        var stable = new List<AssetDownloadCatalog.Item>();
+        var variants = new List<AssetDownloadCatalog.Item>();
+        foreach (var item in byKey.Values)
         {
-            return _entriesTask ??= Task.Run(() =>
-            {
-                var catalog = runtimeHost.GetSpineCatalog(new SpineCatalogRequestSnapshot());
-                return (IReadOnlyList<SpineCatalogEntrySnapshot>)(catalog.Entries ?? Array.Empty<SpineCatalogEntrySnapshot>());
-            });
+            if (item.Url.Contains("mat=", StringComparison.Ordinal)) variants.Add(item);
+            else stable.Add(item);
         }
+        stable.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+        variants.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+        var stableCount = Math.Min(50000, stable.Count);
+        var variantCount = Math.Min(MaxMaterialVariantItems, Math.Min(variants.Count, 50000 - stableCount));
+        var result = new AssetDownloadCatalog.Item[stableCount + variantCount];
+        if (stableCount > 0) Array.Copy(stable.ToArray(), 0, result, 0, stableCount);
+        if (variantCount > 0) Array.Copy(variants.ToArray(), 0, result, stableCount, variantCount);
+        return result;
     }
 
     internal static AssetDownloadCatalog.Item? TryBuildItem(
@@ -168,7 +148,7 @@ internal sealed class SpineStillDownloadCatalog
         {
             try
             {
-                var contentType = File.ReadAllText(Path.ChangeExtension(binPath, ".meta"));
+                var contentType = File.ReadAllText(Path.ChangeExtension(binPath, ".meta")).Trim();
                 if (!string.Equals(contentType, SpineClipWire.ContentType, StringComparison.Ordinal)) return null;
                 bytes = new FileInfo(binPath).Length;
                 verifiedCache?.TryAdd(hash, bytes);

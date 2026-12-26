@@ -346,7 +346,7 @@ written to disk.
   hash-verified `browser-stream/<hash>.bin` files. Browser responses still receive the upstream wire body unchanged.
 - The classic catalog also includes cached model character icon routes (`/models/characters/<id>/icon?b=...`) and
   host-baked single-frame Spine still routes (`/spines/<scene>?...&still=1&b=...`, derived from the host's
-  `GetSpineCatalog` entries plus a durable journal of still `spine://` keys the host has served, intersected with
+  a durable journal of still `spine://` keys recorded by the startup prerender pass and served still requests (no repeat main-thread `GetSpineCatalog` scan; material-free base stills take priority and per-instance `mat` variants are capped at 256 so volatile hashes cannot crowd them out), intersected with
   complete `SpineClipWire` cache blobs so predownload never triggers a bake and remembers material variants). The join picker resolves versioned model icons and `browserCursor` fetches cursors through IndexedDB-backed
   `fetch` into `blob:` URLs after the asset token is known, so unversioned static `<link rel="preload">` cursor hints are omitted.
 - Catalog downloads carry a same-origin precache marker. The fetch wrapper does not count marked requests as realtime

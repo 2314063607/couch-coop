@@ -28,7 +28,7 @@ public sealed partial class CouchCoopBrowserServer
             else
             {
                 var classic = AssetDownloadCatalog.List(root, version);
-                var spines = await _spineStillCatalog.ListAsync(root, version, envelopeFactory?.RuntimeHost, token).ConfigureAwait(false);
+                var spines = _spineStillCatalog.List(root, version, token);
                 items = new AssetDownloadCatalog.Item[coreItems.Length + classic.Length + spines.Length];
                 Array.Copy(coreItems, 0, items, 0, coreItems.Length);
                 Array.Copy(classic, 0, items, coreItems.Length, classic.Length);

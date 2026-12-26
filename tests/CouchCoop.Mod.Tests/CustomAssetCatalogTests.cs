@@ -67,6 +67,22 @@ internal static class CustomAssetCatalogTests
                     .StartsWith("/custom/cache/res/", StringComparison.Ordinal));
                 var downloaded = await client.GetByteArrayAsync(row.GetProperty("url").GetString());
                 if (!downloaded.SequenceEqual(new byte[] { 1, 2, 3, 4 })) throw new Exception("Catalog HTTP route returned incorrect bytes");
+                // Spine stills come from the persistent journal and verified cache blobs alone, so catalog
+                // generation works even with envelopeFactory (and therefore GetSpineCatalog) unavailable.
+                var routeStillKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
+                    "res://scenes/x.tscn", "Visuals", "attack", still: true);
+                await cache.WriteAsync(routeStillKey, [31, 32, 33, 34, 35], "application/vnd.couchcoop.spine-clip");
+                SpineStillKeyJournal.Remember(cache.RootPath!, routeStillKey);
+                using (var withStill = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync("/custom/cache/catalog")))
+                {
+                    var stillRows = withStill.RootElement.GetProperty("items").EnumerateArray()
+                        .Where(i => i.GetProperty("url").GetString()!.StartsWith("/spines/", StringComparison.Ordinal)).ToArray();
+                    var rowKey = stillRows.Length == 1 ? stillRows[0].GetProperty("key").GetString() ?? "" : "";
+                    if (stillRows.Length != 1 || stillRows[0].GetProperty("bytes").GetInt64() != 5
+                        || !rowKey.StartsWith("/spines/scenes/x.tscn?anim=attack&b=", StringComparison.Ordinal)
+                        || !rowKey.EndsWith("&node=Visuals&still=1", StringComparison.Ordinal))
+                        throw new Exception("Catalog HTTP route did not list the journaled spine still without runtime catalog scan.");
+                }
                 var coreRow = catalogItems.Single(item => item.GetProperty("url").GetString()!
                     .StartsWith("/app/render-stream/rs_gsw_wasm_client.js?build=", StringComparison.Ordinal));
                 if (coreRow.GetProperty("bytes").GetInt64() != coreGlue.Length
@@ -132,6 +148,21 @@ internal static class CustomAssetCatalogTests
             const string expectedMatKeyUrl = "/spines/scenes/x.tscn?anim=hurt&b=test-version&mat=a0c26fecf2008375&node=Visuals&still=1";
             if (matItem is null || matItem.Key != expectedMatKeyUrl || !matItem.Url.Contains("mat=a0c26fecf2008375&still=1&b=test-version", StringComparison.Ordinal))
                 throw new Exception("Material-variant spine still journal item did not round-trip to canonical assetKey");
+            SpineStillKeyJournal.Remember(cache.RootPath!, stillKey);
+            var listedStills = new SpineStillDownloadCatalog().List(cache.RootPath!, "test-version");
+            if (listedStills.Length < 2 || !listedStills.Any(i => i.Key == expectedStillKey) || !listedStills.Any(i => i.Key == expectedMatKeyUrl))
+                throw new Exception("Journal-only spine still catalog did not list both journaled base and material stills");
+            // Per-instance material hashes must stay bounded so they never crowd out stable material-free stills.
+            for (var m = 0; m < 260; m++)
+            {
+                var extraMatKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
+                    "res://scenes/m.tscn", "Visuals", "idle", still: true, mat: m.ToString("x16"));
+                await cache.WriteAsync(extraMatKey, stillBytes, "application/vnd.couchcoop.spine-clip");
+                SpineStillKeyJournal.Remember(cache.RootPath!, extraMatKey);
+            }
+            var boundedList = new SpineStillDownloadCatalog().List(cache.RootPath!, "test-version");
+            if (!boundedList.Any(i => i.Key == expectedStillKey) || boundedList.Count(i => i.Url.Contains("mat=")) > 256)
+                throw new Exception("Material-variant spine stills were not bounded ahead of stable base stills");
             var retryKey = CouchCoop.Mod.Server.CouchCoopSpineClipProvider.BuildSpineKey(
                 "res://scenes/x.tscn", "Visuals", "hurt", still: true, retry: true, mat: "a0c26fecf2008375");
             if (SpineStillDownloadCatalog.TryBuildFromSpineKey(cache.RootPath!, "test-version", retryKey) is not null)
